@@ -285,6 +285,19 @@ pre.txt{white-space:pre-wrap;text-align:left;background:var(--muted);border-radi
 .subrow{display:flex;justify-content:space-between;font-size:14px;padding:6px 0}
 .subrow.muted{color:var(--sub);font-size:13px}
 .notes{font-size:13px;color:var(--sub);margin:12px 0 0;padding-left:0;list-style:none}
+/* ---------- 定期注文 ---------- */
+.seg3 label{font-size:14px}
+.wdays{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
+.wdays button{border:2px solid var(--line);background:var(--paper);border-radius:12px;padding:10px 0;font-weight:700;font-size:15px;cursor:pointer;min-height:44px}
+.wdays button.sun{color:var(--berry)}.wdays button.sat{color:#3B74C4}
+.wdays button.sel{background:var(--leaf);border-color:var(--leaf);color:var(--paper)}
+.period{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.period input{width:100%;border:2px solid var(--line);background:var(--paper);color:var(--ink);border-radius:12px;padding:10px 12px;font-size:16px}
+@media (max-width:420px){.period{grid-template-columns:1fr}}
+h4.sub{margin:16px 0 8px;font-size:15px;font-weight:900}
+.dlist{display:flex;flex-wrap:wrap;gap:6px}
+details.dates{margin-top:6px;font-size:14px}
+details.dates summary{cursor:pointer;color:var(--leaf);font-weight:700;padding:4px 0}
 /* ---------- 複数日の注文 ---------- */
 .picked{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:12px}
 .picked .chip{display:inline-flex;align-items:center;gap:4px;padding-right:4px}
@@ -527,6 +540,7 @@ async function loadPrices(){
       if (startKey){ const [sy,sm] = startKey.split("-").map(Number); S.month = new Date(sy, sm-1, 1); }
     }
     priceState = "ok";
+    if (isRegular()) applyRecurring();
   } catch (e) {
     priceState = "error"; priceError = e.message || String(e);
     console.error("価格表の読み込みエラー:", e);
@@ -542,6 +556,8 @@ const ALL = CONFIG.groups.flatMap(g => g.items.map(it => ({...it, group:g})));
 const emptyQty = () => Object.fromEntries(ALL.map(it => [it.id, 0]));
 const S = {
   step:1,
+  kind:"",         // "once"（単発注文）／"regular"（定期注文）
+  rep:{},          // 定期注文の設定（emptyRep() を参照）
   dates:[],        // 選んだお届け日（"2026-12-10" の形、日付順）
   mode:"",         // 複数日のとき "same"（すべての日で同じ内容）／"separate"（日付ごとに別の内容）
   slot:null,       // 時間帯（1日だけ、または同じ内容のとき）
@@ -554,6 +570,54 @@ const S = {
   month:new Date(firstDay.getFullYear(), firstDay.getMonth(), 1), tried:false
 };
 const toDate = k => { const [y,m,d] = k.split("-").map(Number); return new Date(y, m-1, d); };
+
+/* ---------- 定期注文 ----------
+   type: "weekly"（毎週・曜日は複数可）／"biweekly"（2週に1回・曜日1つ）／"monthly"（毎月○日）
+   お届け日は、開始日〜終了日のうち条件に合い、受付している日（価格表の期間内・休業日以外）。
+   定期注文は毎回同じ内容で、お届け日ごとに売上帳へ1行ずつ書き込みます。 */
+const emptyRep = () => ({ type:"", wdays:[], wday:null, mday:"", start:"", end:"" });
+S.rep = emptyRep();
+const isRegular = () => S.kind === "regular";
+const firstOpenDay = () => { for (let d = new Date(firstDay); d <= lastDay; d = new Date(d.getFullYear(), d.getMonth(), d.getDate()+1)) if (isOpen(d)) return d; return null; };
+function recurringDates(){
+  const r = S.rep;
+  if (!r.type || !r.start || !r.end) return [];
+  if (r.type === "weekly" && !r.wdays.length) return [];
+  if (r.type === "biweekly" && r.wday == null) return [];
+  if (r.type === "monthly" && !r.mday) return [];
+  const end = toDate(r.end), out = [];
+  let anchor = null;   // 2週に1回の基準日（開始日以降で最初に曜日が合う日）
+  for (let d = toDate(r.start); d <= end; d = new Date(d.getFullYear(), d.getMonth(), d.getDate()+1)){
+    let hit = false;
+    if (r.type === "weekly") hit = r.wdays.includes(d.getDay());
+    else if (r.type === "biweekly"){
+      if (d.getDay() === r.wday){ if (!anchor) anchor = new Date(d); hit = Math.round((d - anchor) / 86400000) % 14 === 0; }
+    } else {
+      const last = new Date(d.getFullYear(), d.getMonth()+1, 0).getDate();
+      hit = r.mday === "end" ? d.getDate() === last : d.getDate() === +r.mday;
+    }
+    if (hit && d >= firstDay && isOpen(d)) out.push(ymd(d));
+  }
+  return out;
+}
+// 定期の設定からお届け日を作り直す（毎回同じ内容なので、注文内容は「同じ」に固定）
+function applyRecurring(){
+  const r = S.rep;
+  if (priceState === "ok"){
+    if (!r.start){ const f = firstOpenDay(); r.start = ymd(f || firstDay); }
+    if (!r.end) r.end = ymd(lastDay);
+  }
+  S.dates = recurringDates();
+  S.mode = S.dates.length > 1 ? "same" : "";
+  normalizeOrders(); dropUndecided();
+}
+const repLabel = () => {
+  const r = S.rep;
+  if (r.type === "weekly") return r.wdays.length ? `毎週 ${[...r.wdays].sort().map(i => WD[i]).join("・")}曜日` : "毎週";
+  if (r.type === "biweekly") return r.wday != null ? `2週に1回 ${WD[r.wday]}曜日` : "2週に1回";
+  if (r.type === "monthly") return r.mday ? `毎月 ${r.mday === "end" ? "末日" : r.mday + "日"}` : "毎月";
+  return "";
+};
 const multi = () => S.dates.length > 1;
 const separate = () => multi() && S.mode === "separate";
 // お届け日ごとの注文。同じ内容のときは、全日程で同じ数量（S.qty.all）を使う
@@ -729,6 +793,57 @@ function render(){
   bind();
 }
 
+function viewRegular(){
+  const r = S.rep;
+  const wbtn = (i, on) => `<button type="button" data-wday="${i}" class="${on?"sel":""} ${i===0?"sun":i===6?"sat":""}" aria-pressed="${on}">${WD[i]}</button>`;
+  const pick = r.type === "weekly"
+      ? `<div class="wdays">${WD.map((w,i) => wbtn(i, r.wdays.includes(i))).join("")}</div><p class="hint" style="margin:8px 0 0">曜日は複数選べます。</p>`
+    : r.type === "biweekly"
+      ? `<div class="wdays">${WD.map((w,i) => wbtn(i, r.wday === i)).join("")}</div><p class="hint" style="margin:8px 0 0">曜日を1つ選んでください。開始日以降で最初のその曜日から、2週間おきにお届けします。</p>`
+    : r.type === "monthly"
+      ? `<div class="field" style="margin:0"><label for="mday">お届けする日</label>
+          <select id="mday" class="${r.mday?"":"empty"}"><option value="">日にちを選んでください</option>
+          ${Array.from({length:28}, (_,i) => i+1).map(n => `<option value="${n}" ${String(r.mday)===String(n)?"selected":""}>毎月 ${n}日</option>`).join("")}
+          <option value="end" ${r.mday==="end"?"selected":""}>毎月 末日</option></select></div>`
+    : `<p class="hint" style="margin:0">お届けの間隔を選んでください。</p>`;
+  const ready = priceState === "ok";
+  const ds = S.dates;
+  return `<div class="panel">
+    <h3>お届けの間隔</h3>
+    <div class="seg seg3" role="radiogroup" aria-label="お届けの間隔">
+      <label><input type="radio" name="reptype" value="weekly" ${r.type==="weekly"?"checked":""}>毎週</label>
+      <label><input type="radio" name="reptype" value="biweekly" ${r.type==="biweekly"?"checked":""}>2週に1回</label>
+      <label><input type="radio" name="reptype" value="monthly" ${r.type==="monthly"?"checked":""}>毎月</label>
+    </div>
+    <div style="margin-top:14px">${pick}</div>
+  </div>
+  <div class="panel">
+    <h3>期間</h3>
+    ${!ready ? (priceState === "loading" ? `<p class="hint">受付日を読み込んでいます…</p>`
+      : `<p class="hint" style="color:var(--berry)">価格表を読み込めませんでした。時間をおいて、ページを再読み込みしてください。</p><p class="hint" style="font-size:12px;margin-top:4px">詳細：${esc(priceError)}</p>`)
+    : `<div class="period">
+        <div class="field" style="margin:0"><label for="repStart">開始日</label>
+          <input type="date" id="repStart" value="${esc(r.start)}" min="${ymd(firstDay)}" max="${ymd(lastDay)}"></div>
+        <div class="field" style="margin:0"><label for="repEnd">終了日</label>
+          <input type="date" id="repEnd" value="${esc(r.end)}" min="${ymd(firstDay)}" max="${ymd(lastDay)}"></div>
+      </div>
+      <p class="hint" style="margin:8px 0 0">終了日は、はじめは受付の最終日（${jpDate(lastDay)}）になっています。</p>
+      <h4 class="sub">お届け予定日${ds.length ? `（全${ds.length}回）` : ""}</h4>
+      ${ds.length ? `<div class="dlist">${ds.map(k => `<span class="chip ok">${jpDate(toDate(k))}</span>`).join("")}</div>
+        <p class="hint" style="margin:8px 0 0">価格表の期間外や休業日など、受け付けていない日は除いています。</p>`
+        : `<p class="hint">${!r.type ? "お届けの間隔を選ぶと、ここにお届け予定日が出ます。"
+            : (r.type === "weekly" ? !r.wdays.length : r.type === "biweekly" ? r.wday == null : !r.mday)
+              ? (r.type === "monthly" ? "日にちを選ぶと、ここにお届け予定日が出ます。" : "曜日を選ぶと、ここにお届け予定日が出ます。")
+              : "条件に合うお届け日がありません。曜日・日にちや期間を見直してください。"}</p>`}`}
+  </div>
+  <div class="panel">
+    <h3>受取時間</h3>
+    <p class="hint" style="margin:-6px 0 12px">※発送希望のお客様は到着希望時間帯をお選びください。<br>毎回同じ時間帯になります。</p>
+    <div class="slots">${CONFIG.timeSlots.map(t =>
+      `<button data-slot="${esc(t)}" class="${S.slot===t?"sel":""}" aria-pressed="${S.slot===t}">${esc(t)}</button>`).join("")}</div>
+  </div>`;
+}
+
 function viewProducts(){
   const sep = separate(), q0 = editQty(), ds = editDates();
   const md = d => `${d.getMonth()+1}/${d.getDate()}`;
@@ -738,6 +853,7 @@ function viewProducts(){
         return `<button role="tab" data-tab="${k}" aria-selected="${k===S.tab}" class="${k===S.tab?"sel":""}">${jpDate(toDate(k))}<small>${n ? n + "規格" : "未選択"}</small></button>`;
       }).join("")}</div>
       <p class="hint" style="margin:0 0 12px">日付を切り替えて、それぞれの日の注文内容を選んでください。</p>`
+    : isRegular() ? `<p class="notice" style="margin:0 0 12px">定期注文（${esc(repLabel())}・全${S.dates.length}回）です。毎回この内容でお届けします。</p>`
     : multi() ? `<p class="notice" style="margin:0 0 12px">選んだ${S.dates.length}日（${S.dates.map(k => jpDate(toDate(k))).join("・")}）すべてに、同じ内容でお届けします。</p>` : "";
   return `<h2>商品を選ぶ</h2>
   ${head}
@@ -763,7 +879,7 @@ function viewProducts(){
             <div class="spec">${esc(it.spec)}</div>
             ${note
               ? `<p class="undecided">${esc(note)}</p>`
-              : `<div class="pline"><span class="gprice">${same ? yen(prices[0]) : ds.map((d,i) => `${md(d)} ${yen(prices[i])}`).join("・")}<small>／${esc(u)}（税込）</small></span><span class="unitnote">${it.step}${esc(u)}単位</span></div>`}
+              : `<div class="pline"><span class="gprice">${same ? yen(prices[0]) : ds.length <= 3 ? ds.map((d,i) => `${md(d)} ${yen(prices[i])}`).join("・") : `${yen(Math.min(...prices))}〜${yen(Math.max(...prices))}`}<small>／${esc(u)}（税込）${!same && ds.length > 3 ? "・お届け日により異なります" : ""}</small></span><span class="unitnote">${it.step}${esc(u)}単位</span></div>`}
           </div>
           ${note ? "" : `<div class="stepper">
             <button class="minus" data-dec="${it.id}" ${q===0?"disabled":""} aria-label="${esc(label(it))}を${it.step}${esc(u)}減らす">−</button>
@@ -785,6 +901,16 @@ function viewProducts(){
 }
 
 function viewDate(){
+  const kindPanel = `<div class="panel">
+    <h3>ご注文の種類</h3>
+    <div class="seg" role="radiogroup" aria-label="ご注文の種類">
+      <label><input type="radio" name="kind" value="once" ${S.kind==="once"?"checked":""}>単発注文</label>
+      <label><input type="radio" name="kind" value="regular" ${S.kind==="regular"?"checked":""}>定期注文</label>
+    </div>
+    ${S.kind==="regular" ? `<p class="hint" style="margin:10px 0 0">定期注文は、毎回同じ内容でお届けします。</p>` : ""}
+  </div>`;
+  if (!S.kind) return `<h2>受取日時を選ぶ</h2>${kindPanel}`;
+  if (isRegular()) return `<h2>受取日時を選ぶ</h2>${kindPanel}${viewRegular()}`;
   const m = S.month, y = m.getFullYear(), mo = m.getMonth();
   const start = new Date(y, mo, 1), days = new Date(y, mo+1, 0).getDate();
   // 価格表にある月（今日以降）だけを行き来できる
@@ -807,6 +933,7 @@ function viewDate(){
       </select>
     </div>`).join("");
   return `<h2>受取日時を選ぶ</h2>
+  ${kindPanel}
   <div class="panel">
     <h3>受取日</h3>
     <p class="hint" style="margin:-6px 0 12px">※発送希望のお客様は到着希望日をお選びください。<br>複数の日付を選べます。もう一度押すと選択を外せます。</p>
@@ -943,18 +1070,35 @@ function shipBlock(o){
 function orderBlocks(){
   const os = orders();
   if (!os.some(o => items(o).length)) return `<ul class="lines"><li class="empty">まだ商品が選ばれていません</li></ul>`;
+  if (isRegular()) return regularBlock(os);
   return os.map(o => `${multi() ? `<div class="ohead"><b>${jpDate(o.date)}</b><span>${esc(o.slot || "時間帯 未選択")}</span></div>` : ""}
     <ul class="lines">${items(o).length ? itemLines(o) : `<li class="empty">この日の商品が選ばれていません</li>`}</ul>
     ${items(o).length ? `<div class="subrow"><span>商品小計</span><span>${yen(subtotal(o))}</span></div>${shipBlock(o)}` : ""}`).join("");
 }
+// 定期注文：毎回の内容を1回分だけ表示し、日ごとの金額は折りたたむ
+function regularBlock(os){
+  const o0 = os[0], per = os.map(o => subtotal(o) + (shipping(o)?.total || 0));
+  const lo = Math.min(...per), hi = Math.max(...per);
+  const priceText = it => { const ps = [...new Set(os.map(o => priceAt(it, o.date)))];
+    return ps.length === 1 ? `${yen(ps[0])}／${unitOf(it)}` : `${yen(Math.min(...ps))}〜${yen(Math.max(...ps))}／${unitOf(it)}`; };
+  return `<p class="hint" style="margin:0 0 4px">毎回の内容</p>
+    <ul class="lines">${items(o0).map(it => `<li><span>${esc(label(it))} × ${o0.qty[it.id]}${esc(unitOf(it))}</span><span>${priceText(it)}</span></li>`).join("")}</ul>
+    <div class="subrow"><span>1回あたり${S.pref ? "（送料込）" : ""}</span><span>${lo === hi ? yen(lo) : `${yen(lo)}〜${yen(hi)}`}</span></div>
+    ${!S.pref ? `<div class="subrow muted"><span>送料</span><span>都道府県の入力で自動計算</span></div>` : ""}
+    <details class="dates"><summary>お届け予定日と金額（全${os.length}回）</summary>
+      <ul class="lines">${os.map((o,i) => `<li><span>${jpDate(o.date)}</span><span>${yen(per[i])}</span></li>`).join("")}</ul>
+    </details>`;
+}
 const anyShip = () => orders().some(o => shipping(o));
-const totalLabel = () => { const t = [multi() ? `${S.dates.length}日分` : "", anyShip() ? "送料込" : ""].filter(Boolean);
+const totalLabel = () => { const t = [isRegular() && S.dates.length ? `全${S.dates.length}回` : multi() ? `${S.dates.length}日分` : "", anyShip() ? "送料込" : ""].filter(Boolean);
   return "合計" + (t.length ? `（${t.join("・")}）` : ""); };
 const grand = () => orders().reduce((a,o) => a + subtotal(o) + (shipping(o)?.total || 0), 0);
 const mixedTemp = () => orders().some(o => items(o).some(it => it.frozen) && items(o).some(it => !it.frozen));
 const tempNote = () => mixedTemp()
   ? `<p class="notice" style="margin:10px 0 0;font-size:13px">生果（クール便）と冷凍いちご（冷凍便）は発送温度帯が異なるため、別々に発送いたします。</p>` : "";
-const whenChips = () => !S.dates.length
+const whenChips = () => isRegular()
+  ? `<span class="chip ok">定期注文</span><span class="chip ${S.rep.type?"ok":""}">${esc(repLabel() || "間隔 未選択")}</span>${S.dates.length ? `<span class="chip ok">全${S.dates.length}回</span>` : ""}<span class="chip ${S.slot?"ok":""}">${esc(S.slot || "受取時間 未選択")}</span>`
+  : !S.dates.length
   ? `<span class="chip">受取日 未選択</span><span class="chip">受取時間 未選択</span>`
   : multi()
     ? `<span class="chip ok">${S.dates.length}日分</span><span class="chip ${S.mode?"ok":""}">${S.mode === "same" ? "すべての日で同じ内容" : S.mode === "separate" ? "日付ごとに別の内容" : "注文内容 未選択"}</span>`
@@ -971,7 +1115,7 @@ function renderSummary(){
     ${S.step === 2 && separate() && !canNext() && n ? `<p class="hint" style="margin-top:8px;color:var(--berry)">商品が選ばれていない日付があります。</p>` : ""}
     <button class="btn" id="sideNext" ${canNext()?"":"disabled"}>${next}</button>
     ${CONFIG.payNote ? `<p class="pay">${esc(CONFIG.payNote)}</p>` : ""}`;
-  $("#barCount").textContent = multi() ? `${S.dates.length}日分・${n}規格` : `${n}規格選択中`;
+  $("#barCount").textContent = isRegular() && S.dates.length ? `定期 全${S.dates.length}回・${n}規格` : multi() ? `${S.dates.length}日分・${n}規格` : `${n}規格選択中`;
   $("#barTotal").textContent = yen(grand());
   $("#barNext").textContent = next || "";
   $("#barNext").disabled = !canNext();
@@ -993,6 +1137,8 @@ function valid(){
   };
 }
 function canNext(){
+  if (S.step === 1 && !S.kind) return false;
+  if (S.step === 1 && isRegular()) return S.dates.length > 0 && !!S.slot;
   if (S.step === 1) return S.dates.length > 0 && (!multi() || !!S.mode)
     && (separate() ? S.dates.every(k => S.slots[k]) : !!S.slot);
   if (S.step === 2) return S.dates.length > 0 && orders().every(o => items(o).length > 0);
@@ -1078,7 +1224,8 @@ function sheetPayload(o){
     S.note ? `ご要望・お問い合わせ：${S.note}` : ""
   ] : [
     S.note ? `ご要望・お問い合わせ：${S.note}` : ""
-  ]).filter(Boolean).join("／");
+  ]).filter(Boolean);
+  if (isRegular()) memo.unshift(`定期注文（${repLabel()}）`);   // 定期注文の行だと分かるように
   const d = o.date;
   return {
     name: S.name,
@@ -1086,7 +1233,7 @@ function sheetPayload(o){
     shipping: sh ? sh.total : "",
     taxRate: CONFIG.taxRate,
     total: subtotal(o) + (sh ? sh.total : 0),
-    memo,
+    memo: memo.join("／"),
     text: orderText(),
     date: `${d.getFullYear()}/${String(d.getMonth()+1).padStart(2,"0")}/${String(d.getDate()).padStart(2,"0")}`,
     slot: o.slot
@@ -1095,7 +1242,9 @@ function sheetPayload(o){
 // お届け日ごとに1行ずつ、売上帳に書き込む
 async function sendToSheet(){
   if (!CONFIG.sheetEndpoint) throw new Error("送信先（sheetEndpoint）が未設定です。");
-  for (const o of orders()){
+  const os = orders();
+  for (const [i, o] of os.entries()){
+    if (os.length > 1 && $("#mOk")) $("#mOk").textContent = `送信中…（${i+1}/${os.length}）`;
     // Apps Script はCORSの応答を返さないため no-cors で送ります（届いたかどうかはシートで確認）
     await fetch(CONFIG.sheetEndpoint, {
       method: "POST", mode: "no-cors",
@@ -1168,6 +1317,27 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") closeConfirm
 function orderText(){
   const shipLine = o => { const sh = shipping(o);
     return S.pref ? (sh ? `送料：${yen(sh.total)}（${S.pref}／${sh.parts.map(p=>p.name+" "+p.boxes).join("、")}）` : `送料：別途ご連絡（${S.pref}）`) : ""; };
+  if (isRegular()){
+    const os = orders(), o0 = os[0];
+    return [
+      "【法人・事業者様 仮予約（定期注文）】",
+      `定期：${repLabel()}（${jpDate(os[0].date)}〜${jpDate(os[os.length-1].date)}、全${os.length}回）`,
+      `時間帯：${S.slot}`,
+      "■ 毎回の内容",
+      ...items(o0).map(it => `・${label(it)} × ${o0.qty[it.id]}${unitOf(it)}`),
+      "■ お届け予定日と金額",
+      ...os.map(o => { const sh = shipping(o); return `・${jpDate(o.date)} 商品${yen(subtotal(o))}${sh ? ` 送料${yen(sh.total)}` : ""}`; }),
+      S.pref && !anyShip() ? `送料：別途ご連絡（${S.pref}）` : "",
+      `合計：${yen(grand())}（全${os.length}回${anyShip()?"・送料込":""}）`,
+      `ご利用：${S.first==="yes"?"初めて":"2回目以降"}`,
+      `お名前：${S.name}`,
+      S.phone ? `電話番号：${S.phone}` : "",
+      S.line ? `LINE表示名：${S.line}` : "",
+      addrText() ? `住所：${addrText()}` : "",
+      S.email ? `メール：${S.email}` : "",
+      S.note ? `ご要望・お問い合わせ：${S.note}` : ""
+    ].filter(Boolean).join("\n");
+  }
   return [
     "【法人・事業者様 仮予約】",
     multi() ? `お届け：${S.dates.length}日分（${separate() ? "日付ごとに別の内容" : "すべての日で同じ内容"}）` : "",
@@ -1228,6 +1398,41 @@ function bind(){
     document.querySelector(`input[name="mode"][value="${r.value}"]`)?.focus();
   });
   document.querySelectorAll("[data-slot]").forEach(b => b.onclick = () => { S.slot=b.dataset.slot; render(); });
+  // 注文の種類（単発／定期）
+  const keepPos = fn => { const pos = window.scrollY; fn(); render(); window.scrollTo({top:pos}); };
+  document.querySelectorAll('input[name="kind"]').forEach(r => r.onchange = () => keepPos(() => {
+    if (S.kind === r.value) return;
+    S.kind = r.value;
+    S.dates = []; S.mode = ""; S.slots = {}; S.tab = null;
+    S.qty = { all: {...S.qty.all} };
+    if (isRegular()){ S.rep = emptyRep(); applyRecurring(); }
+    else { S.rep = emptyRep(); }
+    setTimeout(() => document.querySelector(`input[name="kind"][value="${r.value}"]`)?.focus());
+  }));
+  document.querySelectorAll('input[name="reptype"]').forEach(r => r.onchange = () => keepPos(() => {
+    S.rep.type = r.value; S.rep.wdays = []; S.rep.wday = null; S.rep.mday = "";
+    applyRecurring();
+    setTimeout(() => document.querySelector(`input[name="reptype"][value="${r.value}"]`)?.focus());
+  }));
+  document.querySelectorAll("[data-wday]").forEach(b => b.onclick = () => keepPos(() => {
+    const i = +b.dataset.wday, r = S.rep;
+    if (r.type === "weekly") r.wdays = r.wdays.includes(i) ? r.wdays.filter(x => x !== i) : [...r.wdays, i];
+    else r.wday = r.wday === i ? null : i;
+    applyRecurring();
+    setTimeout(() => document.querySelector(`[data-wday="${i}"]`)?.focus());
+  }));
+  const md = $("#mday"); if (md) md.onchange = () => keepPos(() => { S.rep.mday = md.value; applyRecurring(); });
+  for (const [id, key] of [["#repStart","start"],["#repEnd","end"]]){
+    const el = $(id); if (el) el.onchange = () => keepPos(() => {
+      let v = el.value;
+      if (!v) v = key === "start" ? ymd(firstOpenDay() || firstDay) : ymd(lastDay);   // 空にしたら初期値に戻す
+      if (v < ymd(firstDay)) v = ymd(firstDay);
+      if (v > ymd(lastDay)) v = ymd(lastDay);
+      S.rep[key] = v;
+      if (S.rep.start > S.rep.end){ if (key === "start") S.rep.end = v; else S.rep.start = v; }
+      applyRecurring();
+    });
+  }
   document.querySelectorAll("[data-slotfor]").forEach(sel => sel.onchange = () => {
     S.slots[sel.dataset.slotfor] = sel.value || null;
     render(); document.querySelector(`[data-slotfor="${sel.dataset.slotfor}"]`)?.focus();
@@ -1263,7 +1468,7 @@ function bind(){
     catch { const r=document.createRange(); r.selectNodeContents($("#txt")); const s=getSelection(); s.removeAllRanges(); s.addRange(r); toast("文字を長押ししてコピーしてください"); }
   };
   const rs=$("#restart"); if(rs) rs.onclick = () => {
-    Object.assign(S,{step:1,dates:[],mode:"",slot:null,slots:{},qty:{all:emptyQty()},tab:null,note:"",first:"",name:"",phone:"",line:"",email:"",pref:"",agree:false,tried:false,zip:"",addr1:"",addr2:""});
+    Object.assign(S,{step:1,kind:"",rep:emptyRep(),dates:[],mode:"",slot:null,slots:{},qty:{all:emptyQty()},tab:null,note:"",first:"",name:"",phone:"",line:"",email:"",pref:"",agree:false,tried:false,zip:"",addr1:"",addr2:""});
     render(); window.scrollTo({top:0});
   };
 }
