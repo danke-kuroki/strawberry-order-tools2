@@ -285,6 +285,22 @@ pre.txt{white-space:pre-wrap;text-align:left;background:var(--muted);border-radi
 .subrow{display:flex;justify-content:space-between;font-size:14px;padding:6px 0}
 .subrow.muted{color:var(--sub);font-size:13px}
 .notes{font-size:13px;color:var(--sub);margin:12px 0 0;padding-left:0;list-style:none}
+/* ---------- 複数日の注文 ---------- */
+.picked{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:12px}
+.picked .chip{display:inline-flex;align-items:center;gap:4px;padding-right:4px}
+.picked .chip button{border:0;background:transparent;color:inherit;font-weight:900;cursor:pointer;width:24px;height:24px;border-radius:50%;line-height:1}
+.picked .chip button:hover{background:var(--paper)}
+.slotrow{display:flex;align-items:center;gap:12px;padding:6px 0}
+.slotrow label{flex:none;width:7em;font-weight:700}
+.slotrow select{flex:1;min-width:0;border:2px solid var(--line);background:var(--paper);color:var(--ink);border-radius:12px;padding:10px 12px;font-size:16px}
+.slotrow select.empty{color:var(--sub);font-size:14px}
+.dtabs{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px;margin-bottom:8px}
+.dtabs button{flex:none;border:2px solid var(--line);background:var(--paper);border-radius:12px;padding:8px 14px;font-weight:700;font-size:15px;cursor:pointer;text-align:center;line-height:1.3}
+.dtabs button small{display:block;font-size:11.5px;color:var(--sub);font-weight:700}
+.dtabs button.sel{background:var(--leaf);border-color:var(--leaf);color:var(--paper)}
+.dtabs button.sel small{color:var(--paper)}
+.ohead{display:flex;justify-content:space-between;align-items:baseline;margin-top:14px;padding:6px 10px;background:var(--muted);border-radius:10px;font-size:14px}
+.ohead span{font-size:12.5px;color:var(--sub);font-weight:700}
 .ziprow{display:flex;gap:8px;align-items:stretch}
 .ziprow input{flex:1;min-width:0}
 .zipbtn{flex:none;border:2px solid var(--leaf);background:var(--paper);color:var(--leaf);border-radius:12px;padding:0 14px;font-weight:700;font-size:14px;cursor:pointer}
@@ -376,7 +392,7 @@ const CONFIG = {
   leadDays: 1,
   closedWeekdays: [],
   closedDates: [],
-  timeSlots: ["午前中","12時〜14時","14時〜16時","16時〜18時","18時〜20時","18時〜21時","19時〜21時"],
+  timeSlots: ["指定なし","午前中","12時〜14時","14時〜16時","16時〜18時","18時〜20時","18時〜21時","19時〜21時"],
 
   payNote: "",   // お支払い方法の案内（空なら表示しません）
 
@@ -437,17 +453,42 @@ const firstDay = new Date(today); firstDay.setDate(firstDay.getDate() + CONFIG.l
 const monthKey = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;
 let lastDay = new Date(firstDay);
 let priceState = "loading";   // loading / ok / error
+let priceError = "";
 
 /* ---------- 価格表をスプレッドシートから読み込む ---------- */
 const normName = v => String(v).replace(/[\s\u3000]/g, "").replace(/[~〜～]/g, "～").replace(/、/g, ",");
+/* ---------- プレビュー用 ----------
+   本番（GitHub のページ）以外で開いたとき（claude.ai のプレビュー、パソコン上のファイルなど）は、
+   外部の価格表に接続できないことがあるため、接続に失敗したら見本の価格（2026/11/19 時点の価格表）で表示します。
+   見本で表示しているときは、注文を送信せずに完了画面を出します。
+   ※ 独自ドメインなど GitHub 以外の場所で公開する場合は、PRODUCTION_HOSTS にそのドメインを足してください。 */
+const PRODUCTION_HOSTS = ["github.io"];
+const IS_PREVIEW = !PRODUCTION_HOSTS.some(h => location.hostname === h || location.hostname.endsWith("." + h));
+let usingSample = false;
+const PREVIEW_SAMPLE = {"ok": true, "wholesale": {"periods": [{"sm": 12, "sd": 1, "em": 12, "ed": 0}, {"sm": 1, "sd": 1, "em": 1, "ed": 0}, {"sm": 2, "sd": 1, "em": 2, "ed": 0}], "prices": {"DX,G": [1480, null, null], "2L": ["harvest", null, null], "L": ["harvest", null, null], "M": ["harvest", null, null], "S": ["harvest", null, null], "白G": [2000, null, null], "白2L": [2000, null, null], "白L～S": ["harvest", null, null], "冷凍いちご": [null, null, null]}, "months": [12, 1, 2]}, "retail": {"periods": [{"sm": 12, "sd": 1, "em": 12, "ed": 0}, {"sm": 1, "sd": 1, "em": 1, "ed": 0}, {"sm": 2, "sd": 1, "em": 2, "ed": 0}], "prices": {"贈答用": [2000, 2000, 2000], "Gパック": [1500, 1300, 1000], "黒パック": [1000, 800, 600], "特販箱": [4000, 3600, 3200], "カップ(白赤混合)": [500, 500, 500], "白いちごGパック": [1500, 1300, 1000], "白いちご黒パック": [1000, 1300, 1000]}, "months": [12, 1, 2]}};
+const previewBanner = () => usingSample
+  ? `<p class="notice" style="margin:0 0 14px;font-size:13px">プレビュー表示です。価格は見本の値で、注文も送信されません。実際のフォームでは、スプレッドシートの価格表を使います。</p>` : "";
+async function fetchPriceData(){
+  let res, data;
+  try { res = await fetch(CONFIG.sheetEndpoint + "?action=prices"); }
+  catch (e) { throw new Error("送信先に接続できません（ウェブアプリのアクセス設定、またはURLを確認）"); }
+  try { data = await res.json(); }
+  catch (e) { throw new Error("送信先から価格表の形式で返ってきません（HTTP " + res.status + "）"); }
+  if (data && data.ok === false) throw new Error(data.error || "Apps Script でエラー");
+  return data;
+}
 async function loadPrices(){
   try {
-    const res = await fetch(CONFIG.sheetEndpoint + "?action=prices");
-    const data = await res.json();
+    let data;
+    try { data = await fetchPriceData(); }
+    catch (e) {
+      if (!IS_PREVIEW) throw e;
+      data = PREVIEW_SAMPLE; usingSample = true;   // プレビューでは見本の価格で表示する
+    }
     const tbl = data && data.wholesale;
     if (tbl && !tbl.periods && tbl.months)   // 古い形式（○月だけ）の応答にも対応
       tbl.periods = tbl.months.map(m => ({ sm:m, sd:1, em:m, ed:0 }));
-    if (!tbl || !tbl.periods || !tbl.periods.length) throw new Error("no table");
+    if (!tbl || !tbl.periods || !tbl.periods.length) throw new Error("価格表（卸販売）の見出し行が読み取れません");
     const rows = {}; Object.keys(tbl.prices).forEach(k => rows[normName(k)] = tbl.prices[k]);
 
     // 価格表の見出し（○月○日）に年を付ける。表は左から日付順に並んでいる前提で、
@@ -480,41 +521,70 @@ async function loadPrices(){
     CONFIG.pricePeriods = periods;
     lastDay = new Date(Math.max(...periods.map(p => p.end)));
 
-    if (!S.date){
+    if (!S.dates.length){
       const keys = showMonths();
       const startKey = keys.find(monthOpen) || keys[0];
       if (startKey){ const [sy,sm] = startKey.split("-").map(Number); S.month = new Date(sy, sm-1, 1); }
     }
     priceState = "ok";
   } catch (e) {
-    priceState = "error";
+    priceState = "error"; priceError = e.message || String(e);
+    console.error("価格表の読み込みエラー:", e);
   }
   if (S.step === 1) render();
 }
 // 価格未定の商品が選ばれていたら外す（日付を変えたとき用）
 function dropUndecided(){
-  ALL.forEach(it => { if (!isPriced(priceOf(it))) S.qty[it.id] = 0; });
+  orders().forEach(o => ALL.forEach(it => { if (!isPriced(priceAt(it, o.date))) o.qty[it.id] = 0; }));
 }
 
 const ALL = CONFIG.groups.flatMap(g => g.items.map(it => ({...it, group:g})));
+const emptyQty = () => Object.fromEntries(ALL.map(it => [it.id, 0]));
 const S = {
-  step:1, qty:{}, date:null, slot:null, note:"",
+  step:1,
+  dates:[],        // 選んだお届け日（"2026-12-10" の形、日付順）
+  mode:"",         // 複数日のとき "same"（すべての日で同じ内容）／"separate"（日付ごとに別の内容）
+  slot:null,       // 時間帯（1日だけ、または同じ内容のとき）
+  slots:{},        // 時間帯（日付ごとに別の内容のとき）{ 日付: 時間帯 }
+  qty:{ all: emptyQty() },   // 数量。同じ内容は all、日付ごとのときは { 日付: {…} }
+  tab:null,        // 日付ごとのとき、商品ページで開いている日付
+  note:"",
   first:"", name:"", phone:"", line:"", email:"", pref:"", agree:false,
   zip:"", addr1:"", addr2:"",
   month:new Date(firstDay.getFullYear(), firstDay.getMonth(), 1), tried:false
 };
-ALL.forEach(it => S.qty[it.id] = 0);
+const toDate = k => { const [y,m,d] = k.split("-").map(Number); return new Date(y, m-1, d); };
+const multi = () => S.dates.length > 1;
+const separate = () => multi() && S.mode === "separate";
+// お届け日ごとの注文。同じ内容のときは、全日程で同じ数量（S.qty.all）を使う
+function orders(){
+  return S.dates.map(k => separate()
+    ? { key:k, date:toDate(k), slot:S.slots[k] || null, qty:(S.qty[k] = S.qty[k] || emptyQty()) }
+    : { key:k, date:toDate(k), slot:S.slot, qty:S.qty.all });
+}
+// 商品ページで今選んでいる数量と、その価格を見る日付
+const editQty = () => separate() ? (S.qty[S.tab] = S.qty[S.tab] || emptyQty()) : S.qty.all;
+const editDates = () => separate() ? [toDate(S.tab)] : S.dates.map(toDate);
+// 日付の数や注文内容の選び方が変わったときに、数量・時間帯・開いている日付を整える
+function normalizeOrders(){
+  if (!multi() && S.mode){
+    const k = S.dates[0];
+    if (S.mode === "separate" && k){ S.qty.all = S.qty[k] || S.qty.all; S.slot = S.slots[k] || S.slot; }
+    S.mode = "";
+  }
+  if (separate() && !S.dates.includes(S.tab)) S.tab = S.dates[0];
+}
 
 const unitOf = it => it.unit || CONFIG.unit;
-const items = () => ALL.filter(it => S.qty[it.id] > 0);
-const count = () => items().length;
-const priceOf = it => {
-  const per = S.date && periodOf(S.date);
-  const row = per && per.row;
-  return row ? row[ALL.findIndex(x => x.id === it.id)] : null;
+// その日の価格（数字＝注文可 ／ "harvest"＝収穫前 ／ null＝未定）
+const priceAt = (it, d) => {
+  const per = d && periodOf(d);
+  return per ? per.row[ALL.findIndex(x => x.id === it.id)] : null;
 };
-const subtotal = () => items().reduce((a,it) => a + S.qty[it.id]*priceOf(it), 0);
-// カレンダーに出す月：価格表にあり、まだ終わっていない月
+const items = o => ALL.filter(it => o.qty[it.id] > 0);
+const subtotal = o => items(o).reduce((a,it) => a + o.qty[it.id]*priceAt(it, o.date), 0);
+// 選ばれている規格の数（全日程あわせて）
+const count = () => new Set(orders().flatMap(o => items(o).map(it => it.id))).size;
 // その日に当てはまる価格表の列
 const periodOf = d => CONFIG.pricePeriods.find(p => d >= p.start && d <= p.end);
 // カレンダーに出す月：価格表の期間にかかっていて、まだ終わっていない月
@@ -592,20 +662,21 @@ const parcelText = list => {
   const c = {}; list.forEach(p => c[p.z] = (c[p.z]||0) + 1);
   return Object.keys(c).sort((a,b)=>b-a).map(z => `${z}サイズ×${c[z]}`).join("・");
 };
-let shipCache = { key:null, val:null };
-function shipping(){
-  const key = S.pref + "|" + ALL.map(it => S.qty[it.id]).join(",");
-  if (shipCache.key !== key) shipCache = { key, val: calcShipping() };
-  return shipCache.val;
+// 送料はお届け日ごとに計算（日付ごとに別々に発送するため）
+const shipCache = {};
+function shipping(o){
+  const key = S.pref + "|" + ALL.map(it => o.qty[it.id]).join(",");
+  if (!(key in shipCache)) shipCache[key] = calcShipping(o);
+  return shipCache[key];
 }
-function calcShipping(){
-  if (!S.pref || !count()) return null;
+function calcShipping(o){
+  if (!S.pref || !items(o).length) return null;
   const rate = rateTable(S.pref); if (!rate) return null;
   let big=0, small=0, kg=0;
-  items().forEach(it => {
-    if (it.frozen) kg += S.qty[it.id];
-    else if (it.size === "big") big += S.qty[it.id];
-    else small += S.qty[it.id];
+  items(o).forEach(it => {
+    if (it.frozen) kg += o.qty[it.id];
+    else if (it.size === "big") big += o.qty[it.id];
+    else small += o.qty[it.id];
   });
   const res = { parts:[], total:0 };
   if (big + small){   // 生果：2パック用の箱は2パックで1箱、4パック用の箱は4パックで1箱
@@ -650,6 +721,7 @@ function render(){
   if (S.step === 2) v.innerHTML = viewProducts();
   if (S.step === 3) v.innerHTML = viewInfo();
   if (S.step === 4) v.innerHTML = viewDone();
+  if (S.step < 4) v.insertAdjacentHTML("afterbegin", previewBanner());
   $("#main").style.gridTemplateColumns = S.step === 4 ? "1fr" : "";
   $("#summary").hidden = S.step === 4;
   $("#bar").hidden = S.step === 4;
@@ -658,7 +730,17 @@ function render(){
 }
 
 function viewProducts(){
+  const sep = separate(), q0 = editQty(), ds = editDates();
+  const md = d => `${d.getMonth()+1}/${d.getDate()}`;
+  const head = sep
+    ? `<div class="dtabs" role="tablist" aria-label="お届け日">${S.dates.map(k => {
+        const n = ALL.filter(it => (S.qty[k] || {})[it.id] > 0).length;
+        return `<button role="tab" data-tab="${k}" aria-selected="${k===S.tab}" class="${k===S.tab?"sel":""}">${jpDate(toDate(k))}<small>${n ? n + "規格" : "未選択"}</small></button>`;
+      }).join("")}</div>
+      <p class="hint" style="margin:0 0 12px">日付を切り替えて、それぞれの日の注文内容を選んでください。</p>`
+    : multi() ? `<p class="notice" style="margin:0 0 12px">選んだ${S.dates.length}日（${S.dates.map(k => jpDate(toDate(k))).join("・")}）すべてに、同じ内容でお届けします。</p>` : "";
   return `<h2>商品を選ぶ</h2>
+  ${head}
   <p class="lead">規格ごとに数量を選んでください。G・2Lは2パック単位、L・M・Sは4パック単位、冷凍いちごは1kg単位でのご注文です。</p>
   <div class="groups">${CONFIG.groups.map(g => `
     <section class="group ${g.frozen?"frozen":""}">
@@ -669,16 +751,21 @@ function viewProducts(){
         <div><h3>${esc(g.name)}</h3><p>${esc(g.note)}</p></div>
       </div>
       ${g.items.map(it => {
-        const q = S.qty[it.id], u = unitOf(it);
+        const q = q0[it.id], u = unitOf(it);
+        const prices = ds.map(d => priceAt(it, d));
+        const ng = prices.findIndex(v => !isPriced(v));   // 価格が決まっていない日
+        const note = ng < 0 ? "" : (ds.length > 1 ? `${jpDate(ds[ng])}のお届け分は、` : "")
+          + (prices[ng] === "harvest" ? CONFIG.harvestNote : CONFIG.undecidedNote);
+        const same = prices.every(v => v === prices[0]);
         return `<div class="grow ${q?"on":""}">
           <div>
             <div class="grade">${esc(it.grade)}</div>
             <div class="spec">${esc(it.spec)}</div>
-            ${!isPriced(priceOf(it))
-              ? `<p class="undecided">${esc(priceOf(it) === "harvest" ? CONFIG.harvestNote : CONFIG.undecidedNote)}</p>`
-              : `<div class="pline"><span class="gprice">${yen(priceOf(it))}<small>／${esc(u)}（税込）</small></span><span class="unitnote">${it.step}${esc(u)}単位</span></div>`}
+            ${note
+              ? `<p class="undecided">${esc(note)}</p>`
+              : `<div class="pline"><span class="gprice">${same ? yen(prices[0]) : ds.map((d,i) => `${md(d)} ${yen(prices[i])}`).join("・")}<small>／${esc(u)}（税込）</small></span><span class="unitnote">${it.step}${esc(u)}単位</span></div>`}
           </div>
-          ${!isPriced(priceOf(it)) ? "" : `<div class="stepper">
+          ${note ? "" : `<div class="stepper">
             <button class="minus" data-dec="${it.id}" ${q===0?"disabled":""} aria-label="${esc(label(it))}を${it.step}${esc(u)}減らす">−</button>
             <output aria-live="polite">${q}<small>${esc(u)}</small></output>
             <button data-inc="${it.id}" ${q+it.step>CONFIG.maxPerItem?"disabled":""} aria-label="${esc(label(it))}を${it.step}${esc(u)}増やす">＋</button>
@@ -706,31 +793,50 @@ function viewDate(){
   let cells = WD.map((w,i) => `<div class="wd ${i===0?"sun":i===6?"sat":""}">${w}</div>`).join("");
   for (let i=0;i<start.getDay();i++) cells += "<div></div>";
   for (let d=1; d<=days; d++){
-    const dt = new Date(y, mo, d), open = isOpen(dt), sel = S.date && ymd(S.date) === ymd(dt);
+    const dt = new Date(y, mo, d), open = isOpen(dt), sel = S.dates.includes(ymd(dt));
     cells += `<button data-date="${ymd(dt)}" ${open?"":"disabled"} class="${sel?"sel":""}"
       aria-label="${mo+1}月${d}日${open?"":"（受付なし）"}" aria-pressed="${sel}">${d}</button>`;
   }
+  const slotButtons = `<div class="slots">${CONFIG.timeSlots.map(t =>
+    `<button data-slot="${esc(t)}" class="${S.slot===t?"sel":""}" aria-pressed="${S.slot===t}">${esc(t)}</button>`).join("")}</div>`;
+  const slotRows = S.dates.map(k => `<div class="slotrow">
+      <label for="slot-${k}">${jpDate(toDate(k))}</label>
+      <select id="slot-${k}" data-slotfor="${k}" class="${S.slots[k] ? "" : "empty"}">
+        <option value="">時間帯を選んでください</option>
+        ${CONFIG.timeSlots.map(t => `<option ${S.slots[k]===t?"selected":""}>${esc(t)}</option>`).join("")}
+      </select>
+    </div>`).join("");
   return `<h2>受取日時を選ぶ</h2>
   <div class="panel">
     <h3>受取日</h3>
-    <p class="hint" style="margin:-6px 0 12px">※発送希望のお客様は到着希望日をお選びください。</p>
+    <p class="hint" style="margin:-6px 0 12px">※発送希望のお客様は到着希望日をお選びください。<br>複数の日付を選べます。もう一度押すと選択を外せます。</p>
     <div class="calhead">
       <button data-mon="-1" ${canPrev?"":"disabled"}>前の月</button>
       <strong>${y}年${mo+1}月</strong>
       <button data-mon="1" ${canNext?"":"disabled"}>次の月</button>
     </div>
     ${priceState === "loading" ? `<p class="hint">受付日を読み込んでいます…</p>`
-      : priceState === "error" ? `<p class="hint" style="color:var(--berry)">価格表を読み込めませんでした。時間をおいて、ページを再読み込みしてください。</p>`
+      : priceState === "error" ? `<p class="hint" style="color:var(--berry)">価格表を読み込めませんでした。時間をおいて、ページを再読み込みしてください。</p>
+        <p class="hint" style="font-size:12px;margin-top:4px">詳細：${esc(priceError)}</p>`
       : `${monthOpen(monthKey(m)) ? "" : `<p class="undecided" style="margin:0 0 10px;font-size:14px">${esc(CONFIG.undecidedNote)}</p>`}<div class="cal">${cells}</div>`}
     <div class="legend"><span class="a">選べる日</span><span class="b">受付なし</span><span class="c">選択中</span></div>
+    ${S.dates.length ? `<div class="picked"><span class="hint">選択中の日付：</span>${S.dates.map(k =>
+      `<span class="chip ok">${jpDate(toDate(k))}<button type="button" data-unpick="${k}" aria-label="${jpDate(toDate(k))}を外す">×</button></span>`).join("")}</div>` : ""}
   </div>
+  ${multi() ? `<div class="panel">
+    <h3>各日の注文内容</h3>
+    <p class="hint" style="margin:-6px 0 12px">${S.dates.length}日分を選んでいます。どちらかを選んでください。</p>
+    <div class="seg" role="radiogroup" aria-label="各日の注文内容">
+      <label><input type="radio" name="mode" value="same" ${S.mode==="same"?"checked":""}>すべての日で同じ内容</label>
+      <label><input type="radio" name="mode" value="separate" ${S.mode==="separate"?"checked":""}>日付ごとに別の内容</label>
+    </div>
+  </div>` : ""}
   <div class="panel">
     <h3>受取時間</h3>
-    <p class="hint" style="margin:-6px 0 12px">※発送希望のお客様は到着希望時間帯をお選びください。</p>
-    ${S.date
-      ? `<div class="slots">${CONFIG.timeSlots.map(t =>
-          `<button data-slot="${esc(t)}" class="${S.slot===t?"sel":""}" aria-pressed="${S.slot===t}">${esc(t)}</button>`).join("")}</div>`
-      : `<p class="hint">先に受取日を選んでください。</p>`}
+    <p class="hint" style="margin:-6px 0 12px">※発送希望のお客様は到着希望時間帯をお選びください。${multi() && !separate() ? "<br>選んだすべての日で同じ時間帯になります。" : ""}</p>
+    ${!S.dates.length ? `<p class="hint">先に受取日を選んでください。</p>`
+      : multi() && !S.mode ? `<p class="hint">先に「各日の注文内容」を選んでください。</p>`
+      : separate() ? slotRows : slotButtons}
   </div>
 `;
 }
@@ -822,37 +928,50 @@ function viewDone(){
   </div>`;
 }
 
-function itemLines(){
-  return items().map(it =>
-    `<li><span>${esc(label(it))} × ${S.qty[it.id]}${esc(unitOf(it))}</span><span>${yen(priceOf(it)*S.qty[it.id])}</span></li>`).join("");
+function itemLines(o){
+  return items(o).map(it =>
+    `<li><span>${esc(label(it))} × ${o.qty[it.id]}${esc(unitOf(it))}</span><span>${yen(priceAt(it, o.date)*o.qty[it.id])}</span></li>`).join("");
 }
-function shipBlock(){
-  const sh = shipping();
+function shipBlock(o){
+  const sh = shipping(o);
   if (!S.pref) return `<div class="subrow muted"><span>送料</span><span>都道府県の入力で自動計算</span></div>`;
   if (!sh) return `<div class="subrow muted"><span>送料（${esc(S.pref)}）</span><span>別途ご連絡</span></div>`;
   return sh.parts.map(p =>
     `<div class="subrow"><span>送料（${esc(S.pref)}・${p.name}）<span class="boxes" style="display:block;font-size:12px;color:var(--sub)">${p.boxes}</span></span><span>${yen(p.fee)}</span></div>`).join("");
 }
-const grand = () => subtotal() + (shipping()?.total || 0);
-const mixedTemp = () => items().some(it => it.frozen) && items().some(it => !it.frozen);
+// お届け日ごとの内訳（複数日のときは日付の見出しを付ける）
+function orderBlocks(){
+  const os = orders();
+  if (!os.some(o => items(o).length)) return `<ul class="lines"><li class="empty">まだ商品が選ばれていません</li></ul>`;
+  return os.map(o => `${multi() ? `<div class="ohead"><b>${jpDate(o.date)}</b><span>${esc(o.slot || "時間帯 未選択")}</span></div>` : ""}
+    <ul class="lines">${items(o).length ? itemLines(o) : `<li class="empty">この日の商品が選ばれていません</li>`}</ul>
+    ${items(o).length ? `<div class="subrow"><span>商品小計</span><span>${yen(subtotal(o))}</span></div>${shipBlock(o)}` : ""}`).join("");
+}
+const anyShip = () => orders().some(o => shipping(o));
+const totalLabel = () => { const t = [multi() ? `${S.dates.length}日分` : "", anyShip() ? "送料込" : ""].filter(Boolean);
+  return "合計" + (t.length ? `（${t.join("・")}）` : ""); };
+const grand = () => orders().reduce((a,o) => a + subtotal(o) + (shipping(o)?.total || 0), 0);
+const mixedTemp = () => orders().some(o => items(o).some(it => it.frozen) && items(o).some(it => !it.frozen));
 const tempNote = () => mixedTemp()
   ? `<p class="notice" style="margin:10px 0 0;font-size:13px">生果（クール便）と冷凍いちご（冷凍便）は発送温度帯が異なるため、別々に発送いたします。</p>` : "";
+const whenChips = () => !S.dates.length
+  ? `<span class="chip">受取日 未選択</span><span class="chip">受取時間 未選択</span>`
+  : multi()
+    ? `<span class="chip ok">${S.dates.length}日分</span><span class="chip ${S.mode?"ok":""}">${S.mode === "same" ? "すべての日で同じ内容" : S.mode === "separate" ? "日付ごとに別の内容" : "注文内容 未選択"}</span>`
+    : `<span class="chip ok">${jpDate(toDate(S.dates[0]))}</span><span class="chip ${S.slot?"ok":""}">${esc(S.slot || "受取時間 未選択")}</span>`;
 
 function renderSummary(){
-  const n = count(), sh = shipping();
+  const n = count();
   const next = {1:"商品を選ぶ",2:"お客様情報へ",3:"予約内容を確認"}[S.step];
   $("#summary").innerHTML = `<h3>ご予約の商品</h3>
-    <div class="when">
-      <span class="chip ${S.date?"ok":""}">${S.date ? jpDate(S.date) : "受取日 未選択"}</span>
-      <span class="chip ${S.slot?"ok":""}">${S.slot || "受取時間 未選択"}</span>
-    </div>
-    <ul class="lines">${n ? itemLines() : `<li class="empty">まだ商品が選ばれていません</li>`}</ul>
-    ${n ? `<div class="subrow"><span>商品小計</span><span>${yen(subtotal())}</span></div>${shipBlock()}` : ""}
-    <div class="total"><span>合計${sh?"（送料込）":""}</span><b>${yen(grand())}</b></div>
+    <div class="when">${whenChips()}</div>
+    ${orderBlocks()}
+    <div class="total"><span>${totalLabel()}</span><b>${yen(grand())}</b></div>
     ${tempNote()}
+    ${S.step === 2 && separate() && !canNext() && n ? `<p class="hint" style="margin-top:8px;color:var(--berry)">商品が選ばれていない日付があります。</p>` : ""}
     <button class="btn" id="sideNext" ${canNext()?"":"disabled"}>${next}</button>
     ${CONFIG.payNote ? `<p class="pay">${esc(CONFIG.payNote)}</p>` : ""}`;
-  $("#barCount").textContent = `${n}規格選択中`;
+  $("#barCount").textContent = multi() ? `${S.dates.length}日分・${n}規格` : `${n}規格選択中`;
   $("#barTotal").textContent = yen(grand());
   $("#barNext").textContent = next || "";
   $("#barNext").disabled = !canNext();
@@ -874,8 +993,9 @@ function valid(){
   };
 }
 function canNext(){
-  if (S.step === 1) return !!(S.date && S.slot);
-  if (S.step === 2) return count() > 0;
+  if (S.step === 1) return S.dates.length > 0 && (!multi() || !!S.mode)
+    && (separate() ? S.dates.every(k => S.slots[k]) : !!S.slot);
+  if (S.step === 2) return S.dates.length > 0 && orders().every(o => items(o).length > 0);
   if (S.step === 3) return true;
   return false;
 }
@@ -895,14 +1015,12 @@ function next(){
 
 /* ---------- 確認ポップアップ ---------- */
 function openConfirm(){
-  const sh = shipping();
+  const sh = anyShip();
   $("#sheet").innerHTML = `<h2 id="mTitle">この内容で仮予約しますか？</h2>
     <p class="hint">在庫状況等を確認のうえ、公式LINEよりご連絡します。</p>
-    <div class="when" style="margin-top:12px"><span class="chip ok">${jpDate(S.date)}</span><span class="chip ok">${esc(S.slot)}</span></div>
-    <ul class="lines">${itemLines()}</ul>
-    <div class="subrow"><span>商品小計</span><span>${yen(subtotal())}</span></div>
-    ${shipBlock()}
-    <div class="total"><span>合計${sh?"（送料込）":""}</span><b>${yen(grand())}</b></div>
+    <div class="when" style="margin-top:12px">${whenChips()}</div>
+    ${orderBlocks()}
+    <div class="total"><span>${totalLabel()}</span><b>${yen(grand())}</b></div>
     ${tempNote()}
     ${!S.pref ? `<p class="hint" style="margin-top:6px">発送をご希望の場合、送料は別途かかります。</p>` : ""}
     <p class="hint" id="sendErr" style="color:var(--berry);margin-top:8px" hidden></p>
@@ -926,7 +1044,7 @@ function openConfirm(){
     const btn = $("#mOk"), err = $("#sendErr");
     btn.disabled = true; btn.textContent = "送信中…"; err.hidden = true;
     try {
-      await sendToSheet();
+      if (!usingSample) await sendToSheet();   // プレビューの見本表示中は送信しない
       closeConfirm(); S.step = 4; render(); window.scrollTo({top:0});
     } catch (e) {
       err.textContent = e.message || "送信できませんでした。通信環境をご確認のうえ、もう一度お試しください。";
@@ -936,21 +1054,21 @@ function openConfirm(){
 }
 /* ---------- スプレッドシートへ送信 ---------- */
 // 見出し名（空白を除いた形）ごとの値を送ります。白2Lの列がシートにない場合は備考に入ります
-function sheetPayload(){
-  const sh = shipping(), cols = {};
+function sheetPayload(o){
+  const sh = shipping(o), cols = {};
   const add = (key, price, qty) => {
     if (!qty) return;
     cols[key+"値段"] = price;
     cols[key+"数量"] = (cols[key+"数量"] || 0) + qty;
   };
-  items().forEach(it => {
-    const q = S.qty[it.id];
-    if (it.frozen) return add("冷凍", priceOf(it), q);
+  items(o).forEach(it => {
+    const q = o.qty[it.id], pr = priceAt(it, o.date);
+    if (it.frozen) return add("冷凍", pr, q);
     const isWhite = it.id.startsWith("w-");
-    if (!isWhite) return add(it.grade, priceOf(it), q);
-    if (it.grade === "G")  return add("白G", priceOf(it), q);
-    if (it.grade === "2L") return add("白2L", priceOf(it), q);
-    return add("白L～S", priceOf(it), q);
+    if (!isWhite) return add(it.grade, pr, q);
+    if (it.grade === "G")  return add("白G", pr, q);
+    if (it.grade === "2L") return add("白2L", pr, q);
+    return add("白L～S", pr, q);
   });
   // 備考：初めての方は電話番号・LINE表示名・ご要望、2回目以降の方はご要望のみ
   const memo = (S.first === "yes" ? [
@@ -961,26 +1079,30 @@ function sheetPayload(){
   ] : [
     S.note ? `ご要望・お問い合わせ：${S.note}` : ""
   ]).filter(Boolean).join("／");
+  const d = o.date;
   return {
     name: S.name,
     cols,
     shipping: sh ? sh.total : "",
     taxRate: CONFIG.taxRate,
-    total: grand(),
+    total: subtotal(o) + (sh ? sh.total : 0),
     memo,
     text: orderText(),
-    date: `${S.date.getFullYear()}/${String(S.date.getMonth()+1).padStart(2,"0")}/${String(S.date.getDate()).padStart(2,"0")}`,
-    slot: S.slot
+    date: `${d.getFullYear()}/${String(d.getMonth()+1).padStart(2,"0")}/${String(d.getDate()).padStart(2,"0")}`,
+    slot: o.slot
   };
 }
+// お届け日ごとに1行ずつ、売上帳に書き込む
 async function sendToSheet(){
   if (!CONFIG.sheetEndpoint) throw new Error("送信先（sheetEndpoint）が未設定です。");
-  // Apps Script はCORSの応答を返さないため no-cors で送ります（届いたかどうかはシートで確認）
-  await fetch(CONFIG.sheetEndpoint, {
-    method: "POST", mode: "no-cors",
-    headers: { "Content-Type": "text/plain;charset=utf-8" },
-    body: JSON.stringify(sheetPayload())
-  });
+  for (const o of orders()){
+    // Apps Script はCORSの応答を返さないため no-cors で送ります（届いたかどうかはシートで確認）
+    await fetch(CONFIG.sheetEndpoint, {
+      method: "POST", mode: "no-cors",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(sheetPayload(o))
+    });
+  }
 }
 /* ---------- 郵便番号から住所を自動入力（zipcloud） ---------- */
 const normZip = z => String(z).replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0)-65248)).replace(/[^0-9]/g, "");
@@ -1044,14 +1166,18 @@ $("#modal").addEventListener("click", e => { if (e.target.id === "modal") closeC
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeConfirm(); });
 
 function orderText(){
-  const sh = shipping();
+  const shipLine = o => { const sh = shipping(o);
+    return S.pref ? (sh ? `送料：${yen(sh.total)}（${S.pref}／${sh.parts.map(p=>p.name+" "+p.boxes).join("、")}）` : `送料：別途ご連絡（${S.pref}）`) : ""; };
   return [
     "【法人・事業者様 仮予約】",
-    `受取（到着）日時：${jpDate(S.date)} ${S.slot}`,
-    ...items().map(it => `・${label(it)} × ${S.qty[it.id]}${unitOf(it)}（${yen(priceOf(it)*S.qty[it.id])}）`),
-    `商品小計：${yen(subtotal())}`,
-    S.pref ? (sh ? `送料：${yen(sh.total)}（${S.pref}／${sh.parts.map(p=>p.name+" "+p.boxes).join("、")}）` : `送料：別途ご連絡（${S.pref}）`) : "",
-    `合計：${yen(grand())}${sh?"（送料込）":""}`,
+    multi() ? `お届け：${S.dates.length}日分（${separate() ? "日付ごとに別の内容" : "すべての日で同じ内容"}）` : "",
+    ...orders().flatMap(o => [
+      multi() ? `■ ${jpDate(o.date)} ${o.slot}` : `受取（到着）日時：${jpDate(o.date)} ${o.slot}`,
+      ...items(o).map(it => `・${label(it)} × ${o.qty[it.id]}${unitOf(it)}（${yen(priceAt(it, o.date)*o.qty[it.id])}）`),
+      `商品小計：${yen(subtotal(o))}`,
+      shipLine(o)
+    ]),
+    `合計：${yen(grand())}${anyShip()?"（送料込）":""}`,
     `ご利用：${S.first==="yes"?"初めて":"2回目以降"}`,
     `お名前：${S.name}`,
     S.phone ? `電話番号：${S.phone}` : "",
@@ -1069,15 +1195,44 @@ function bind(){
   const stepOf = id => ALL.find(it => it.id === id).step;
   document.querySelectorAll("[data-inc]").forEach(b => b.onclick = () => {
     const id = b.dataset.inc;
-    S.qty[id] = Math.min(CONFIG.maxPerItem, S.qty[id] + stepOf(id)); render();
+    const q = editQty(); q[id] = Math.min(CONFIG.maxPerItem, q[id] + stepOf(id)); render();
     document.querySelector(`[data-inc="${id}"]:not(:disabled)`)?.focus() || document.querySelector(`[data-dec="${id}"]`)?.focus();
   });
   document.querySelectorAll("[data-dec]").forEach(b => b.onclick = () => {
-    const id = b.dataset.dec; S.qty[id] = Math.max(0, S.qty[id] - stepOf(id)); render();
+    const id = b.dataset.dec, q = editQty(); q[id] = Math.max(0, q[id] - stepOf(id)); render();
     document.querySelector(`[data-dec="${id}"]:not(:disabled)`)?.focus() || document.querySelector(`[data-inc="${id}"]`)?.focus();
   });
-  document.querySelectorAll("[data-date]").forEach(b => b.onclick = () => { const [y,m,d]=b.dataset.date.split("-").map(Number); S.date=new Date(y,m-1,d); dropUndecided(); render(); document.querySelector(".slots button")?.focus(); });
+  // 日付は押すたびに選択／解除（複数選べる）
+  const togglePick = k => {
+    const i = S.dates.indexOf(k);
+    if (i >= 0){ S.dates.splice(i, 1); delete S.slots[k]; delete S.qty[k]; }
+    else {
+      S.dates.push(k); S.dates.sort();
+      if (separate()){ S.qty[k] = emptyQty(); S.slots[k] = null; }
+    }
+    normalizeOrders(); dropUndecided(); render();
+  };
+  document.querySelectorAll("[data-date]").forEach(b => b.onclick = () => { togglePick(b.dataset.date); document.querySelector(`[data-date="${b.dataset.date}"]`)?.focus(); });
+  document.querySelectorAll("[data-unpick]").forEach(b => b.onclick = () => togglePick(b.dataset.unpick));
+  document.querySelectorAll('input[name="mode"]').forEach(r => r.onchange = () => {
+    const prev = S.mode; S.mode = r.value;
+    if (S.mode === "separate" && prev !== "separate"){   // 今の内容・時間帯を各日に写してから、日付ごとに変えられるようにする
+      S.dates.forEach(k => { S.qty[k] = {...S.qty.all}; S.slots[k] = S.slot; });
+      S.tab = S.dates[0];
+    }
+    if (S.mode === "same" && prev === "separate"){
+      const k = S.dates[0]; S.qty.all = {...(S.qty[k] || S.qty.all)}; S.slot = S.slots[k] || S.slot;
+    }
+    normalizeOrders(); dropUndecided();
+    const pos = window.scrollY; render(); window.scrollTo({top:pos});
+    document.querySelector(`input[name="mode"][value="${r.value}"]`)?.focus();
+  });
   document.querySelectorAll("[data-slot]").forEach(b => b.onclick = () => { S.slot=b.dataset.slot; render(); });
+  document.querySelectorAll("[data-slotfor]").forEach(sel => sel.onchange = () => {
+    S.slots[sel.dataset.slotfor] = sel.value || null;
+    render(); document.querySelector(`[data-slotfor="${sel.dataset.slotfor}"]`)?.focus();
+  });
+  document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { S.tab = b.dataset.tab; render(); document.querySelector(`[data-tab="${S.tab}"]`)?.focus(); });
   document.querySelectorAll("[data-mon]").forEach(b => b.onclick = () => { S.month=new Date(S.month.getFullYear(), S.month.getMonth()+ +b.dataset.mon, 1); render(); });
   document.querySelectorAll("[data-go]").forEach(b => b.onclick = () => { S.step=+b.dataset.go; render(); window.scrollTo({top:0}); });
   const keyFor = {"#fName":"name","#fPhone":"phone","#fLine":"line","#fEmail":"email"};
@@ -1108,8 +1263,7 @@ function bind(){
     catch { const r=document.createRange(); r.selectNodeContents($("#txt")); const s=getSelection(); s.removeAllRanges(); s.addRange(r); toast("文字を長押ししてコピーしてください"); }
   };
   const rs=$("#restart"); if(rs) rs.onclick = () => {
-    Object.keys(S.qty).forEach(k=>S.qty[k]=0);
-    Object.assign(S,{step:1,date:null,slot:null,note:"",first:"",name:"",phone:"",line:"",email:"",pref:"",agree:false,tried:false,zip:"",addr1:"",addr2:""});
+    Object.assign(S,{step:1,dates:[],mode:"",slot:null,slots:{},qty:{all:emptyQty()},tab:null,note:"",first:"",name:"",phone:"",line:"",email:"",pref:"",agree:false,tried:false,zip:"",addr1:"",addr2:""});
     render(); window.scrollTo({top:0});
   };
 }
