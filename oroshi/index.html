@@ -400,11 +400,12 @@ const CONFIG = {
     "f-1kg":"冷凍いちご",
   },
   undecidedNote: "価格未定です。もうしばらくお待ちください。お待たせして申し訳ありません。",
-  harvestNote:   "年明け以降の発送となる見込みです。申し訳ありません。",   // 価格表に「収穫前」とある規格
+  harvestNote:   "この規格は年明け以降の発送となる見込みです。申し訳ありません。",   // 価格表に「収穫前」とある規格
   pricePeriods: [],   // 読み込み後に [{ start:日付, end:日付, row:[各商品の価格] }, …] の形で入ります
   leadDays: 1,
   closedWeekdays: [],
   closedDates: [],
+  regularEnd: "05-30",   // 定期注文で選べる期間の最終日（月-日）。シーズンの5月30日まで
   timeSlots: ["指定なし","午前中","12時〜14時","14時〜16時","16時〜18時","18時〜20時","18時〜21時","19時〜21時"],
 
   payNote: "",   // お支払い方法の案内（空なら表示しません）
@@ -549,6 +550,11 @@ async function loadPrices(){
 }
 // 価格未定の商品が選ばれていたら外す（日付を変えたとき用）
 function dropUndecided(){
+  // 定期注文：価格未定のままでも注文できる。全日程が収穫前の規格だけ外す
+  if (isRegular()){
+    ALL.forEach(it => { if (S.dates.length && S.dates.every(k => priceAt(it, toDate(k)) === "harvest")) S.qty.all[it.id] = 0; });
+    return;
+  }
   orders().forEach(o => ALL.forEach(it => { if (!isPriced(priceAt(it, o.date))) o.qty[it.id] = 0; }));
 }
 
@@ -578,6 +584,12 @@ const toDate = k => { const [y,m,d] = k.split("-").map(Number); return new Date(
 const emptyRep = () => ({ type:"", wdays:[], wday:null, mday:"", start:"", end:"" });
 S.rep = emptyRep();
 const isRegular = () => S.kind === "regular";
+// 定期注文の最終日（6月以降なら翌年の5/30、1〜5月ならその年の5/30）
+const regularLast = (() => { const [m, d] = CONFIG.regularEnd.split("-").map(Number);
+  return new Date(today.getFullYear() + (today.getMonth() + 1 > m ? 1 : 0), m - 1, d); })();
+// 定期注文で届けられる日：明日以降〜最終日で、休業日でない日（価格未定の日も含む）
+const regularOpen = d => d >= firstDay && d <= regularLast &&
+  !CONFIG.closedWeekdays.includes(d.getDay()) && !CONFIG.closedDates.includes(ymd(d));
 const firstOpenDay = () => { for (let d = new Date(firstDay); d <= lastDay; d = new Date(d.getFullYear(), d.getMonth(), d.getDate()+1)) if (isOpen(d)) return d; return null; };
 function recurringDates(){
   const r = S.rep;
@@ -596,7 +608,7 @@ function recurringDates(){
       const last = new Date(d.getFullYear(), d.getMonth()+1, 0).getDate();
       hit = r.mday === "end" ? d.getDate() === last : d.getDate() === +r.mday;
     }
-    if (hit && d >= firstDay && isOpen(d)) out.push(ymd(d));
+    if (hit && regularOpen(d)) out.push(ymd(d));
   }
   return out;
 }
@@ -605,7 +617,7 @@ function applyRecurring(){
   const r = S.rep;
   if (priceState === "ok"){
     if (!r.start){ const f = firstOpenDay(); r.start = ymd(f || firstDay); }
-    if (!r.end) r.end = ymd(lastDay);
+    if (!r.end) r.end = ymd(regularLast);
   }
   S.dates = recurringDates();
   S.mode = S.dates.length > 1 ? "same" : "";
@@ -624,8 +636,13 @@ const separate = () => multi() && S.mode === "separate";
 function orders(){
   return S.dates.map(k => separate()
     ? { key:k, date:toDate(k), slot:S.slots[k] || null, qty:(S.qty[k] = S.qty[k] || emptyQty()) }
-    : { key:k, date:toDate(k), slot:S.slot, qty:S.qty.all });
+    : isRegular()
+      // 定期注文：収穫前の日は、その規格を0として扱う（発送できる日から数量が入る）
+      ? { key:k, date:toDate(k), slot:S.slot, qty:Object.fromEntries(ALL.map(it => [it.id, priceAt(it, toDate(k)) === "harvest" ? 0 : S.qty.all[it.id]])) }
+      : { key:k, date:toDate(k), slot:S.slot, qty:S.qty.all });
 }
+// 実際にお届けがある注文（定期で、収穫前のため何も届かない日は除く）
+const activeOrders = () => orders().filter(o => items(o).length);
 // 商品ページで今選んでいる数量と、その価格を見る日付
 const editQty = () => separate() ? (S.qty[S.tab] = S.qty[S.tab] || emptyQty()) : S.qty.all;
 const editDates = () => separate() ? [toDate(S.tab)] : S.dates.map(toDate);
@@ -646,7 +663,10 @@ const priceAt = (it, d) => {
   return per ? per.row[ALL.findIndex(x => x.id === it.id)] : null;
 };
 const items = o => ALL.filter(it => o.qty[it.id] > 0);
-const subtotal = o => items(o).reduce((a,it) => a + o.qty[it.id]*priceAt(it, o.date), 0);
+const subtotal = o => items(o).reduce((a,it) => { const v = priceAt(it, o.date); return a + (isPriced(v) ? o.qty[it.id]*v : 0); }, 0);
+// その日の注文のうち、価格が未定の規格（定期注文のみ起こる）
+const undecidedItems = o => items(o).filter(it => !isPriced(priceAt(it, o.date)));
+const anyUndecided = () => orders().some(o => undecidedItems(o).length);
 // 選ばれている規格の数（全日程あわせて）
 const count = () => new Set(orders().flatMap(o => items(o).map(it => it.id))).size;
 // その日に当てはまる価格表の列
@@ -823,14 +843,14 @@ function viewRegular(){
       : `<p class="hint" style="color:var(--berry)">価格表を読み込めませんでした。時間をおいて、ページを再読み込みしてください。</p><p class="hint" style="font-size:12px;margin-top:4px">詳細：${esc(priceError)}</p>`)
     : `<div class="period">
         <div class="field" style="margin:0"><label for="repStart">開始日</label>
-          <input type="date" id="repStart" value="${esc(r.start)}" min="${ymd(firstDay)}" max="${ymd(lastDay)}"></div>
+          <input type="date" id="repStart" value="${esc(r.start)}" min="${ymd(firstDay)}" max="${ymd(regularLast)}"></div>
         <div class="field" style="margin:0"><label for="repEnd">終了日</label>
-          <input type="date" id="repEnd" value="${esc(r.end)}" min="${ymd(firstDay)}" max="${ymd(lastDay)}"></div>
+          <input type="date" id="repEnd" value="${esc(r.end)}" min="${ymd(firstDay)}" max="${ymd(regularLast)}"></div>
       </div>
-      <p class="hint" style="margin:8px 0 0">終了日は、はじめは受付の最終日（${jpDate(lastDay)}）になっています。</p>
+      <p class="hint" style="margin:8px 0 0">定期注文は${regularLast.getMonth()+1}月${regularLast.getDate()}日まで選べます。価格がまだ決まっていない日は「価格未定」としてお受けし、決まりしだいご連絡します。</p>
       <h4 class="sub">お届け予定日${ds.length ? `（全${ds.length}回）` : ""}</h4>
       ${ds.length ? `<div class="dlist">${ds.map(k => `<span class="chip ok">${jpDate(toDate(k))}</span>`).join("")}</div>
-        <p class="hint" style="margin:8px 0 0">価格表の期間外や休業日など、受け付けていない日は除いています。</p>`
+        ${CONFIG.closedWeekdays.length || CONFIG.closedDates.length ? `<p class="hint" style="margin:8px 0 0">休業日は除いています。</p>` : ""}`
         : `<p class="hint">${!r.type ? "お届けの間隔を選ぶと、ここにお届け予定日が出ます。"
             : (r.type === "weekly" ? !r.wdays.length : r.type === "biweekly" ? r.wday == null : !r.mday)
               ? (r.type === "monthly" ? "日にちを選ぶと、ここにお届け予定日が出ます。" : "曜日を選ぶと、ここにお届け予定日が出ます。")
@@ -869,9 +889,16 @@ function viewProducts(){
       ${g.items.map(it => {
         const q = q0[it.id], u = unitOf(it);
         const prices = ds.map(d => priceAt(it, d));
-        const ng = prices.findIndex(v => !isPriced(v));   // 価格が決まっていない日
-        const note = ng < 0 ? "" : (ds.length > 1 ? `${jpDate(ds[ng])}のお届け分は、` : "")
-          + (prices[ng] === "harvest" ? CONFIG.harvestNote : CONFIG.undecidedNote);
+        // 選べない日（単発：価格未定・収穫前／定期：収穫前のみ）
+        const ng = prices.findIndex(v => !isPriced(v));
+        const avail = isRegular() ? prices.filter(v => v !== "harvest") : prices;   // 定期：収穫前の日は価格表示から除く
+        const known = avail.filter(isPriced), someTbd = known.length < avail.length;
+        // 定期注文は、全日程が収穫前のときだけ選べない（一部だけなら、収穫前の日は0として扱う）
+        const allHarvest = prices.length && prices.every(v => v === "harvest");
+        const note = isRegular() ? (allHarvest ? CONFIG.harvestNote : "")
+          : ng < 0 ? "" : prices[ng] === "harvest" ? CONFIG.harvestNote
+          : CONFIG.undecidedNote;
+        const fromDate = isRegular() && !allHarvest && prices.some(v => v === "harvest") ? ds[prices.findIndex(v => v !== "harvest")] : null;
         const same = prices.every(v => v === prices[0]);
         return `<div class="grow ${q?"on":""}">
           <div>
@@ -879,6 +906,9 @@ function viewProducts(){
             <div class="spec">${esc(it.spec)}</div>
             ${note
               ? `<p class="undecided">${esc(note)}</p>`
+              : isRegular()
+              ? `<div class="pline"><span class="gprice">${known.length ? `${yen(Math.min(...known))}${Math.min(...known) !== Math.max(...known) ? "〜" + yen(Math.max(...known)) : ""}` : "価格未定"}<small>／${esc(u)}（税込）${known.length && someTbd ? "・一部のお届け日は価格未定" : ""}</small></span><span class="unitnote">${it.step}${esc(u)}単位</span></div>
+                ${fromDate ? `<p class="hint" style="margin:4px 0 0;font-size:12.5px">収穫前のため、${jpDate(fromDate)}のお届け分から含めます。</p>` : ""}`
               : `<div class="pline"><span class="gprice">${same ? yen(prices[0]) : ds.length <= 3 ? ds.map((d,i) => `${md(d)} ${yen(prices[i])}`).join("・") : `${yen(Math.min(...prices))}〜${yen(Math.max(...prices))}`}<small>／${esc(u)}（税込）${!same && ds.length > 3 ? "・お届け日により異なります" : ""}</small></span><span class="unitnote">${it.step}${esc(u)}単位</span></div>`}
           </div>
           ${note ? "" : `<div class="stepper">
@@ -1073,24 +1103,35 @@ function orderBlocks(){
   if (isRegular()) return regularBlock(os);
   return os.map(o => `${multi() ? `<div class="ohead"><b>${jpDate(o.date)}</b><span>${esc(o.slot || "時間帯 未選択")}</span></div>` : ""}
     <ul class="lines">${items(o).length ? itemLines(o) : `<li class="empty">この日の商品が選ばれていません</li>`}</ul>
-    ${items(o).length ? `<div class="subrow"><span>商品小計</span><span>${yen(subtotal(o))}</span></div>${shipBlock(o)}` : ""}`).join("");
+    ${items(o).length ? `<div class="subrow"><span>商品小計</span><span>${yen(subtotal(o))}</span></div>${shipBlock(o)}
+      ${multi() && shipping(o) ? `<div class="subrow"><b>この日の小計（送料込）</b><b>${yen(subtotal(o) + shipping(o).total)}</b></div>` : ""}` : ""}`).join("");
 }
 // 定期注文：毎回の内容を1回分だけ表示し、日ごとの金額は折りたたむ
 function regularBlock(os){
-  const o0 = os[0], per = os.map(o => subtotal(o) + (shipping(o)?.total || 0));
+  const o0 = { qty:S.qty.all }, per = os.map(o => subtotal(o) + (shipping(o)?.total || 0));
   const lo = Math.min(...per), hi = Math.max(...per);
-  const priceText = it => { const ps = [...new Set(os.map(o => priceAt(it, o.date)))];
-    return ps.length === 1 ? `${yen(ps[0])}／${unitOf(it)}` : `${yen(Math.min(...ps))}〜${yen(Math.max(...ps))}／${unitOf(it)}`; };
+  const priceText = it => {
+    const all = os.map(o => priceAt(it, o.date)).filter(v => v !== "harvest"), ps = [...new Set(all.filter(isPriced))];
+    const tbd = ps.length < new Set(all).size || all.some(v => !isPriced(v));
+    if (!ps.length) return "価格未定";
+    const base = ps.length === 1 ? `${yen(ps[0])}／${unitOf(it)}` : `${yen(Math.min(...ps))}〜${yen(Math.max(...ps))}／${unitOf(it)}`;
+    return tbd ? base + "（一部未定）" : base; };
+  const amount = (o, i) => !items(o).length ? "お届けなし（収穫前）"
+    : undecidedItems(o).length ? (per[i] ? `${yen(per[i])}＋未定分` : "価格未定") : yen(per[i]);
+  const firstFrom = it => { const k = os.find(o => o.qty[it.id] > 0); return k && k !== os[0] && os.some(o => !o.qty[it.id]) ? `（${jpDate(k.date)}〜）` : ""; };
   return `<p class="hint" style="margin:0 0 4px">毎回の内容</p>
-    <ul class="lines">${items(o0).map(it => `<li><span>${esc(label(it))} × ${o0.qty[it.id]}${esc(unitOf(it))}</span><span>${priceText(it)}</span></li>`).join("")}</ul>
-    <div class="subrow"><span>1回あたり${S.pref ? "（送料込）" : ""}</span><span>${lo === hi ? yen(lo) : `${yen(lo)}〜${yen(hi)}`}</span></div>
+    <ul class="lines">${items(o0).map(it => `<li><span>${esc(label(it))} × ${o0.qty[it.id]}${esc(unitOf(it))}${firstFrom(it)}</span><span>${priceText(it)}</span></li>`).join("")}</ul>
+    ${os.some(o => items(o).length && !undecidedItems(o).length) ? (() => { const ks = os.map((o,i) => !items(o).length || undecidedItems(o).length ? null : per[i]).filter(v => v != null);
+      const a = Math.min(...ks), b = Math.max(...ks);
+      return `<div class="subrow"><span>1回あたり${S.pref ? "（送料込）" : ""}</span><span>${a === b ? yen(a) : `${yen(a)}〜${yen(b)}`}</span></div>`; })() : ""}
+    ${anyUndecided() ? `<p class="hint" style="margin:4px 0 0">価格未定の日は、金額が決まりしだいご連絡します。</p>` : ""}
     ${!S.pref ? `<div class="subrow muted"><span>送料</span><span>都道府県の入力で自動計算</span></div>` : ""}
     <details class="dates"><summary>お届け予定日と金額（全${os.length}回）</summary>
-      <ul class="lines">${os.map((o,i) => `<li><span>${jpDate(o.date)}</span><span>${yen(per[i])}</span></li>`).join("")}</ul>
+      <ul class="lines">${os.map((o,i) => `<li><span>${jpDate(o.date)}</span><span>${amount(o, i)}</span></li>`).join("")}</ul>
     </details>`;
 }
 const anyShip = () => orders().some(o => shipping(o));
-const totalLabel = () => { const t = [isRegular() && S.dates.length ? `全${S.dates.length}回` : multi() ? `${S.dates.length}日分` : "", anyShip() ? "送料込" : ""].filter(Boolean);
+const totalLabel = () => { const t = [isRegular() && S.dates.length ? `全${S.dates.length}回` : multi() ? `${S.dates.length}日分` : "", anyShip() ? "送料込" : "", anyUndecided() ? "未定分を除く" : ""].filter(Boolean);
   return "合計" + (t.length ? `（${t.join("・")}）` : ""); };
 const grand = () => orders().reduce((a,o) => a + subtotal(o) + (shipping(o)?.total || 0), 0);
 const mixedTemp = () => orders().some(o => items(o).some(it => it.frozen) && items(o).some(it => !it.frozen));
@@ -1110,13 +1151,14 @@ function renderSummary(){
   $("#summary").innerHTML = `<h3>ご予約の商品</h3>
     <div class="when">${whenChips()}</div>
     ${orderBlocks()}
-    <div class="total"><span>${totalLabel()}</span><b>${yen(grand())}</b></div>
+    ${isRegular() || multi() ? "" : `<div class="total"><span>${totalLabel()}</span><b>${yen(grand())}</b></div>`}
     ${tempNote()}
     ${S.step === 2 && separate() && !canNext() && n ? `<p class="hint" style="margin-top:8px;color:var(--berry)">商品が選ばれていない日付があります。</p>` : ""}
     <button class="btn" id="sideNext" ${canNext()?"":"disabled"}>${next}</button>
     ${CONFIG.payNote ? `<p class="pay">${esc(CONFIG.payNote)}</p>` : ""}`;
   $("#barCount").textContent = isRegular() && S.dates.length ? `定期 全${S.dates.length}回・${n}規格` : multi() ? `${S.dates.length}日分・${n}規格` : `${n}規格選択中`;
-  $("#barTotal").textContent = yen(grand());
+  // 定期注文・複数日の注文は合計金額を出さない（各回の小計だけ）
+  $("#barTotal").textContent = isRegular() ? "定期注文" : multi() ? `${S.dates.length}日分` : yen(grand());
   $("#barNext").textContent = next || "";
   $("#barNext").disabled = !canNext();
 }
@@ -1141,7 +1183,7 @@ function canNext(){
   if (S.step === 1 && isRegular()) return S.dates.length > 0 && !!S.slot;
   if (S.step === 1) return S.dates.length > 0 && (!multi() || !!S.mode)
     && (separate() ? S.dates.every(k => S.slots[k]) : !!S.slot);
-  if (S.step === 2) return S.dates.length > 0 && orders().every(o => items(o).length > 0);
+  if (S.step === 2) return S.dates.length > 0 && (isRegular() ? activeOrders().length > 0 : orders().every(o => items(o).length > 0));
   if (S.step === 3) return true;
   return false;
 }
@@ -1166,7 +1208,7 @@ function openConfirm(){
     <p class="hint">在庫状況等を確認のうえ、公式LINEよりご連絡します。</p>
     <div class="when" style="margin-top:12px">${whenChips()}</div>
     ${orderBlocks()}
-    <div class="total"><span>${totalLabel()}</span><b>${yen(grand())}</b></div>
+    ${isRegular() || multi() ? "" : `<div class="total"><span>${totalLabel()}</span><b>${yen(grand())}</b></div>`}
     ${tempNote()}
     ${!S.pref ? `<p class="hint" style="margin-top:6px">発送をご希望の場合、送料は別途かかります。</p>` : ""}
     <p class="hint" id="sendErr" style="color:var(--berry);margin-top:8px" hidden></p>
@@ -1204,7 +1246,7 @@ function sheetPayload(o){
   const sh = shipping(o), cols = {};
   const add = (key, price, qty) => {
     if (!qty) return;
-    cols[key+"値段"] = price;
+    cols[key+"値段"] = isPriced(price) ? price : "";   // 価格未定は値段を空欄にする
     cols[key+"数量"] = (cols[key+"数量"] || 0) + qty;
   };
   items(o).forEach(it => {
@@ -1226,6 +1268,7 @@ function sheetPayload(o){
     S.note ? `ご要望・お問い合わせ：${S.note}` : ""
   ]).filter(Boolean);
   if (isRegular()) memo.unshift(`定期注文（${repLabel()}）`);   // 定期注文の行だと分かるように
+  if (undecidedItems(o).length) memo.splice(1, 0, `価格未定：${undecidedItems(o).map(label).join("・")}`);
   const d = o.date;
   return {
     name: S.name,
@@ -1242,7 +1285,7 @@ function sheetPayload(o){
 // お届け日ごとに1行ずつ、売上帳に書き込む
 async function sendToSheet(){
   if (!CONFIG.sheetEndpoint) throw new Error("送信先（sheetEndpoint）が未設定です。");
-  const os = orders();
+  const os = activeOrders();   // 収穫前のため何も届かない日は書き込まない
   for (const [i, o] of os.entries()){
     if (os.length > 1 && $("#mOk")) $("#mOk").textContent = `送信中…（${i+1}/${os.length}）`;
     // Apps Script はCORSの応答を返さないため no-cors で送ります（届いたかどうかはシートで確認）
@@ -1324,11 +1367,15 @@ function orderText(){
       `定期：${repLabel()}（${jpDate(os[0].date)}〜${jpDate(os[os.length-1].date)}、全${os.length}回）`,
       `時間帯：${S.slot}`,
       "■ 毎回の内容",
-      ...items(o0).map(it => `・${label(it)} × ${o0.qty[it.id]}${unitOf(it)}`),
+      ...ALL.filter(it => S.qty.all[it.id] > 0).map(it => { const f = os.find(o => o.qty[it.id] > 0);
+        return `・${label(it)} × ${S.qty.all[it.id]}${unitOf(it)}${f && f !== os[0] ? `（収穫前のため${jpDate(f.date)}から）` : ""}`; }),
       "■ お届け予定日と金額",
-      ...os.map(o => { const sh = shipping(o); return `・${jpDate(o.date)} 商品${yen(subtotal(o))}${sh ? ` 送料${yen(sh.total)}` : ""}`; }),
+      ...os.map(o => { const sh = shipping(o), tbd = undecidedItems(o);
+        if (!items(o).length) return `・${jpDate(o.date)} お届けなし（収穫前）`;
+        const goods = !tbd.length ? `商品${yen(subtotal(o))}` : tbd.length === items(o).length ? `価格未定（${tbd.map(label).join("・")}）`
+          : `商品${yen(subtotal(o))}＋価格未定（${tbd.map(label).join("・")}）`;
+        return `・${jpDate(o.date)} ${goods}${sh ? ` 送料${yen(sh.total)}` : ""}`; }),
       S.pref && !anyShip() ? `送料：別途ご連絡（${S.pref}）` : "",
-      `合計：${yen(grand())}（全${os.length}回${anyShip()?"・送料込":""}）`,
       `ご利用：${S.first==="yes"?"初めて":"2回目以降"}`,
       `お名前：${S.name}`,
       S.phone ? `電話番号：${S.phone}` : "",
@@ -1345,9 +1392,10 @@ function orderText(){
       multi() ? `■ ${jpDate(o.date)} ${o.slot}` : `受取（到着）日時：${jpDate(o.date)} ${o.slot}`,
       ...items(o).map(it => `・${label(it)} × ${o.qty[it.id]}${unitOf(it)}（${yen(priceAt(it, o.date)*o.qty[it.id])}）`),
       `商品小計：${yen(subtotal(o))}`,
-      shipLine(o)
+      shipLine(o),
+      multi() && shipping(o) ? `この日の小計（送料込）：${yen(subtotal(o) + shipping(o).total)}` : ""
     ]),
-    `合計：${yen(grand())}${anyShip()?"（送料込）":""}`,
+    multi() ? "" : `合計：${yen(grand())}${anyShip()?"（送料込）":""}`,   // 複数日は合計を出さない
     `ご利用：${S.first==="yes"?"初めて":"2回目以降"}`,
     `お名前：${S.name}`,
     S.phone ? `電話番号：${S.phone}` : "",
@@ -1425,9 +1473,9 @@ function bind(){
   for (const [id, key] of [["#repStart","start"],["#repEnd","end"]]){
     const el = $(id); if (el) el.onchange = () => keepPos(() => {
       let v = el.value;
-      if (!v) v = key === "start" ? ymd(firstOpenDay() || firstDay) : ymd(lastDay);   // 空にしたら初期値に戻す
+      if (!v) v = key === "start" ? ymd(firstOpenDay() || firstDay) : ymd(regularLast);   // 空にしたら初期値に戻す
       if (v < ymd(firstDay)) v = ymd(firstDay);
-      if (v > ymd(lastDay)) v = ymd(lastDay);
+      if (v > ymd(regularLast)) v = ymd(regularLast);
       S.rep[key] = v;
       if (S.rep.start > S.rep.end){ if (key === "start") S.rep.end = v; else S.rep.start = v; }
       applyRecurring();
