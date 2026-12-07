@@ -315,6 +315,15 @@ details.dates summary{cursor:pointer;color:var(--leaf);font-weight:700;padding:4
 .dtabs button.sel small{color:var(--paper)}
 .ohead{display:flex;justify-content:space-between;align-items:baseline;margin-top:14px;padding:6px 10px;background:var(--muted);border-radius:10px;font-size:14px}
 .ohead span{font-size:12.5px;color:var(--sub);font-weight:700}
+.oblock{border:2px solid var(--line);border-radius:14px;padding:8px 10px;margin-top:10px}
+.oblock .ohead{margin-top:0}
+.oblock .lines li:last-child{border-bottom:0}
+/* 定期：金額の内訳（カーソルを合わせる／タップ） */
+.tip{position:relative;border:0;background:none;padding:2px 0;font:inherit;font-weight:700;color:var(--ink);text-decoration:underline dotted var(--sub);text-underline-offset:3px;cursor:help}
+.tipbox{display:none;position:absolute;right:0;top:calc(100% + 6px);z-index:30;width:min(260px,78vw);background:var(--paper);color:var(--ink);border:2px solid var(--line);border-radius:12px;padding:8px 10px;box-shadow:0 6px 18px rgba(0,0,0,.14);text-align:left;font-weight:500;font-size:13px;line-height:1.55;white-space:normal}
+.tip:hover .tipbox,.tip:focus .tipbox,.tip:focus-visible .tipbox{display:block}
+.tipbox .r{display:flex;justify-content:space-between;gap:10px}
+.tipbox .r.muted{color:var(--sub)}
 .ziprow{display:flex;gap:8px;align-items:stretch}
 .ziprow input{flex:1;min-width:0}
 .zipbtn{flex:none;border:2px solid var(--leaf);background:var(--paper);color:var(--leaf);border-radius:12px;padding:0 14px;font-weight:700;font-size:14px;cursor:pointer}
@@ -1128,35 +1137,35 @@ function orderBlocks(){
   const os = orders();
   if (!os.some(o => items(o).length)) return `<ul class="lines"><li class="empty">まだ商品が選ばれていません</li></ul>`;
   if (isRegular()) return regularBlock(os);
-  return os.map(o => `${multi() ? `<div class="ohead"><b>${jpDate(o.date)}</b><span>${esc(o.slot || "時間帯 未選択")}</span></div>` : ""}
+  return os.map(o => `${multi() ? `<div class="oblock"><div class="ohead"><b>${jpDate(o.date)}</b><span>${esc(o.slot || "時間帯 未選択")}</span></div>` : ""}
     <ul class="lines">${items(o).length ? itemLines(o) : `<li class="empty">${flexible() ? "お届けなし（収穫前）" : "この日の商品が選ばれていません"}</li>`}</ul>
     ${items(o).length ? `<div class="subrow"><span>商品小計</span><span>${undecidedItems(o).length ? "価格未定" : yen(subtotal(o))}</span></div>${shipBlock(o)}
-      ${multi() && shipping(o) ? `<div class="subrow"><b>この日の小計（送料込）</b><b>${undecidedItems(o).length ? "価格未定" : yen(subtotal(o) + shipping(o).total)}</b></div>` : ""}` : ""}`).join("");
+      ${multi() && shipping(o) ? `<div class="subrow"><b>この日の小計（送料込）</b><b>${undecidedItems(o).length ? "価格未定" : yen(subtotal(o) + shipping(o).total)}</b></div>` : ""}` : ""}${multi() ? "</div>" : ""}`).join("");
 }
 // 定期注文：毎回の内容を1回分だけ表示し、日ごとの金額は折りたたむ
+let datesOpen = true;   // 「お届け予定日と金額」を開いているか（描き直しても保つ）
 function regularBlock(os){
-  const o0 = { qty:S.qty.all }, per = os.map(o => subtotal(o) + (shipping(o)?.total || 0));
-  const lo = Math.min(...per), hi = Math.max(...per);
-  // 規格ごとの小計（1回分＝数量×その日の価格）。お届け日で価格が違えば幅で出し、未定の日があれば「＋価格未定分」
-  const priceText = it => {
-    const all = os.map(o => priceAt(it, o.date)).filter(v => v !== "harvest");
-    const subs = [...new Set(all.filter(isPriced).map(v => v * S.qty.all[it.id]))];
-    if (!subs.length) return "価格未定";
-    const lo = Math.min(...subs), hi = Math.max(...subs);
-    const base = lo === hi ? yen(lo) : `${yen(lo)}〜${yen(hi)}`;
-    return all.some(v => !isPriced(v)) ? base + "＋価格未定分" : base; };
-  const amount = (o, i) => !items(o).length ? "お届けなし（収穫前）"
-    : undecidedItems(o).length ? "価格未定" : yen(per[i]);
-  const firstFrom = it => { const k = os.find(o => o.qty[it.id] > 0); return k && k !== os[0] && os.some(o => !o.qty[it.id]) ? `（${jpDate(k.date)}〜）` : ""; };
-  return `<p class="hint" style="margin:0 0 4px">毎回の内容</p>
-    <ul class="lines">${items(o0).map(it => `<li><span>${esc(label(it))} × ${o0.qty[it.id]}${esc(unitOf(it))}${firstFrom(it)}</span><span>${priceText(it)}</span></li>`).join("")}</ul>
-    ${os.some(o => items(o).length && !undecidedItems(o).length) ? (() => { const ks = os.map((o,i) => !items(o).length || undecidedItems(o).length ? null : per[i]).filter(v => v != null);
+  const per = os.map(o => subtotal(o) + (shipping(o)?.total || 0));
+  const amount = (o, i) => undecidedItems(o).length ? "価格未定" : yen(per[i]);
+  // 金額にカーソルを合わせる（スマホはタップ）と出る内訳
+  const breakdown = o => {
+    const rows = items(o).map(it => { const v = priceAt(it, o.date);
+      return `<span class="r"><span>${esc(label(it))} × ${o.qty[it.id]}${esc(unitOf(it))}</span><span>${isPriced(v) ? yen(v * o.qty[it.id]) : "価格未定"}</span></span>`; });
+    const sh = shipping(o);
+    if (sh) rows.push(`<span class="r"><span>送料</span><span>${yen(sh.total)}</span></span>`);
+    else rows.push(`<span class="r muted"><span>送料</span><span>${S.pref ? "別途ご連絡" : "都道府県の入力で自動計算"}</span></span>`);
+    return rows.join("");
+  };
+  return `${os.some(o => items(o).length && !undecidedItems(o).length) ? (() => { const ks = os.map((o,i) => !items(o).length || undecidedItems(o).length ? null : per[i]).filter(v => v != null);
       const a = Math.min(...ks), b = Math.max(...ks);
       return `<div class="subrow"><span>1回あたり${S.pref ? "（送料込）" : ""}</span><span>${a === b ? yen(a) : `${yen(a)}〜${yen(b)}`}</span></div>`; })() : ""}
     ${anyUndecided() ? `<p class="hint" style="margin:4px 0 0">価格未定の箇所は、金額が決まりしだいご連絡します。</p>` : ""}
     ${!S.pref ? `<div class="subrow muted"><span>送料</span><span>都道府県の入力で自動計算</span></div>` : ""}
-    <details class="dates"><summary>お届け予定日と金額（全${os.length}回）</summary>
-      <ul class="lines">${os.map((o,i) => `<li><span>${jpDate(o.date)}</span><span>${amount(o, i)}</span></li>`).join("")}</ul>
+    <details class="dates" ${datesOpen ? "open" : ""}><summary>お届け予定日と金額（全${os.length}回）</summary>
+      <p class="hint" style="margin:2px 0 4px;font-size:12px">金額にカーソルを合わせる（スマホはタップする）と、内訳が出ます。</p>
+      <ul class="lines">${os.map((o,i) => `<li><span>${jpDate(o.date)}</span>${items(o).length
+        ? `<button type="button" class="tip" aria-label="${jpDate(o.date)}の内訳">${amount(o, i)}<span class="tipbox" role="tooltip">${breakdown(o)}</span></button>`
+        : `<span>お届けなし（収穫前）</span>`}</li>`).join("")}</ul>
     </details>`;
 }
 const anyShip = () => orders().some(o => shipping(o));
@@ -1190,6 +1199,7 @@ function renderSummary(){
   $("#barTotal").textContent = isRegular() ? "定期注文" : multi() ? `${S.dates.length}日分` : yen(grand());
   $("#barNext").textContent = next || "";
   $("#barNext").disabled = !canNext();
+  document.querySelectorAll("details.dates").forEach(d => d.ontoggle = () => { datesOpen = d.open; });
 }
 
 const normPhone = p => p.replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0)-65248)).replace(/[-ー－‐\s]/g,"");
