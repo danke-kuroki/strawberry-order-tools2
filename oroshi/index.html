@@ -580,6 +580,7 @@ const S = {
   rep:{},          // 定期注文の設定（emptyRep() を参照）
   dates:[],        // 選んだお届け日（"2026-12-10" の形、日付順）
   mode:"",         // 複数日のとき "same"（すべての日で同じ内容）／"separate"（日付ごとに別の内容）
+  delivery:"",     // 受け渡し方法 "ship"（発送）／"hand"（直接受渡）
   slot:null,       // 時間帯（1日だけ、または同じ内容のとき）
   slots:{},        // 時間帯（日付ごとに別の内容のとき）{ 日付: 時間帯 }
   qty:{ all: emptyQty() },   // 数量。同じ内容は all、日付ごとのときは { 日付: {…} }
@@ -651,6 +652,23 @@ const repLabel = () => {
   return "";
 };
 const multi = () => S.dates.length > 1;
+// 受け渡し方法：直接受渡のときは、時間帯の指定・送料の計算をしない
+const isHand = () => S.delivery === "hand";
+const isShipDel = () => S.delivery === "ship";
+const stepFor = it => isHand() ? 1 : it.step;   // 直接受渡はすべての規格を1パック（冷凍は1kg）単位
+let deliveryNote = "";   // 発送に切り替えて数量を切り上げたときのお知らせ
+// 発送に切り替えたとき、注文単位に合わない数量を切り上げる
+function roundToSteps(){
+  const changed = new Set();
+  Object.values(S.qty).forEach(q => ALL.forEach(it => {
+    const st = stepFor(it);
+    if (q[it.id] % st){ q[it.id] = Math.min(CONFIG.maxPerItem, Math.ceil(q[it.id] / st) * st); changed.add(label(it)); }
+  }));
+  return [...changed];
+}
+const slotLabel = slot => isHand() ? "直接受渡" : (slot || "未選択");
+const slotChip = slot => isHand() ? `<span class="chip ok">直接受渡</span>`
+  : `<span class="chip ${slot?"ok":""}">配達時間帯：${esc(slot || "未選択")}</span>`;
 const separate = () => multi() && S.mode === "separate";
 // 毎回同じ内容で複数日に届ける注文（定期注文、または単発の「すべての日で同じ内容」）。
 // 収穫前の日はその規格を0として扱い、価格未定の規格も「価格未定」のまま受け付ける。
@@ -772,6 +790,7 @@ const parcelText = list => {
 // 送料はお届け日ごとに計算（日付ごとに別々に発送するため）
 const shipCache = {};
 function shipping(o){
+  if (isHand()) return null;   // 直接受渡は送料なし
   const key = S.pref + "|" + ALL.map(it => o.qty[it.id]).join(",");
   if (!(key in shipCache)) shipCache[key] = calcShipping(o);
   return shipCache[key];
@@ -882,12 +901,13 @@ function viewRegular(){
               ? (r.type === "monthly" ? "日にちを選ぶと、ここにお届け予定日が出ます。" : "曜日を選ぶと、ここにお届け予定日が出ます。")
               : "条件に合うお届け日がありません。曜日・日にちや期間を見直してください。"}</p>`}`}
   </div>
-  <div class="panel">
+  ${deliveryPanel()}
+  ${!isShipDel() ? "" : `<div class="panel">
     <h3>受取時間</h3>
     <p class="hint" style="margin:-6px 0 12px">※発送希望のお客様は到着希望時間帯をお選びください。<br>毎回同じ時間帯になります。</p>
     <div class="slots">${CONFIG.timeSlots.map(t =>
       `<button data-slot="${esc(t)}" class="${S.slot===t?"sel":""}" aria-pressed="${S.slot===t}">${esc(t)}</button>`).join("")}</div>
-  </div>`;
+  </div>`}`;
 }
 
 function viewProducts(){
@@ -903,7 +923,7 @@ function viewProducts(){
     : multi() ? `<p class="notice" style="margin:0 0 12px">選んだ${S.dates.length}日（${S.dates.map(k => jpDate(toDate(k))).join("・")}）すべてに、同じ内容でお届けします。</p>` : "";
   return `<h2>商品を選ぶ</h2>
   ${head}
-  <p class="lead">規格ごとに数量を選んでください。G・2Lは2パック単位、L・M・Sは4パック単位、冷凍いちごは1kg単位でのご注文です。</p>
+  <p class="lead">規格ごとに数量を選んでください。${isHand() ? "" : "G・2Lは2パック単位、L・M・Sは4パック単位、冷凍いちごは1kg単位でのご注文です。"}</p>
   <div class="groups">${CONFIG.groups.map(g => `
     <section class="group ${g.frozen?"frozen":""}">
       ${g.imgs.length ? `<div class="gphotos ${g.imgs.length===1?"one":""}">${g.imgs.filter(k => IMAGES[k]).map((k,i) =>
@@ -943,14 +963,14 @@ function viewProducts(){
             ${note
               ? `<p class="undecided">${esc(note)}</p>`
               : flexible()
-              ? `<div class="pline"><span class="gprice">${known.length ? `${yen(Math.min(...known))}${Math.min(...known) !== Math.max(...known) ? "〜" + yen(Math.max(...known)) : ""}` : "価格未定"}<small>／${esc(u)}（税込）${known.length && someTbd ? "・" + tbdFrom : ""}</small></span><span class="unitnote">${it.step}${esc(u)}単位</span></div>
+              ? `<div class="pline"><span class="gprice">${known.length ? `${yen(Math.min(...known))}${Math.min(...known) !== Math.max(...known) ? "〜" + yen(Math.max(...known)) : ""}` : "価格未定"}<small>／${esc(u)}（税込）${known.length && someTbd ? "・" + tbdFrom : ""}</small></span>${isHand() ? "" : `<span class="unitnote">${stepFor(it)}${esc(u)}単位</span>`}</div>
                 ${fromDate ? `<p class="hint" style="margin:4px 0 0;font-size:12.5px">収穫前のため、${jpDate(fromDate)}のお届け分から含めます。</p>` : ""}`
-              : `<div class="pline"><span class="gprice">${same ? yen(prices[0]) : ds.length <= 3 ? ds.map((d,i) => `${md(d)} ${yen(prices[i])}`).join("・") : `${yen(Math.min(...prices))}〜${yen(Math.max(...prices))}`}<small>／${esc(u)}（税込）${!same && ds.length > 3 ? "・お届け日により異なります" : ""}</small></span><span class="unitnote">${it.step}${esc(u)}単位</span></div>`}
+              : `<div class="pline"><span class="gprice">${same ? yen(prices[0]) : ds.length <= 3 ? ds.map((d,i) => `${md(d)} ${yen(prices[i])}`).join("・") : `${yen(Math.min(...prices))}〜${yen(Math.max(...prices))}`}<small>／${esc(u)}（税込）${!same && ds.length > 3 ? "・お届け日により異なります" : ""}</small></span>${isHand() ? "" : `<span class="unitnote">${stepFor(it)}${esc(u)}単位</span>`}</div>`}
           </div>
           ${note ? "" : `<div class="stepper">
-            <button class="minus" data-dec="${it.id}" ${q===0?"disabled":""} aria-label="${esc(label(it))}を${it.step}${esc(u)}減らす">−</button>
+            <button class="minus" data-dec="${it.id}" ${q===0?"disabled":""} aria-label="${esc(label(it))}を${stepFor(it)}${esc(u)}減らす">−</button>
             <output aria-live="polite">${q}<small>${esc(u)}</small></output>
-            <button data-inc="${it.id}" ${q+it.step>CONFIG.maxPerItem?"disabled":""} aria-label="${esc(label(it))}を${it.step}${esc(u)}増やす">＋</button>
+            <button data-inc="${it.id}" ${q+stepFor(it)>CONFIG.maxPerItem?"disabled":""} aria-label="${esc(label(it))}を${stepFor(it)}${esc(u)}増やす">＋</button>
           </div>`}
         </div>`;}).join("")}
       ${g.frozen ? "" : `<p class="gfoot">※粒数は目安です。</p>`}
@@ -965,6 +985,16 @@ function viewProducts(){
   </div>
   <button class="back" data-go="1">← 受取日時を選び直す</button>`;
 }
+
+// 受け渡し方法（発送／直接受渡）。受取時間の前に選んでもらう
+const deliveryPanel = () => `<div class="panel">
+    <h3>受け渡し方法</h3>
+    <div class="seg" role="radiogroup" aria-label="受け渡し方法">
+      <label><input type="radio" name="delivery" value="ship" ${S.delivery==="ship"?"checked":""}>発送</label>
+      <label><input type="radio" name="delivery" value="hand" ${S.delivery==="hand"?"checked":""}>直接受渡</label>
+    </div>
+    ${deliveryNote ? `<p class="undecided" role="status" style="margin:10px 0 0">${esc(deliveryNote)}</p>` : ""}
+  </div>`;
 
 function viewDate(){
   const kindPanel = `<div class="panel">
@@ -1024,13 +1054,14 @@ function viewDate(){
       <label><input type="radio" name="mode" value="separate" ${S.mode==="separate"?"checked":""}>日付ごとに別の内容</label>
     </div>
   </div>` : ""}
-  <div class="panel">
+  ${deliveryPanel()}
+  ${!isShipDel() ? "" : `<div class="panel">
     <h3>受取時間</h3>
     <p class="hint" style="margin:-6px 0 12px">※発送希望のお客様は到着希望時間帯をお選びください。${multi() && !separate() ? "<br>選んだすべての日で同じ時間帯になります。" : ""}</p>
     ${!S.dates.length ? `<p class="hint">先に受取日を選んでください。</p>`
       : multi() && !S.mode ? `<p class="hint">先に「各日の注文内容」を選んでください。</p>`
       : separate() ? slotRows : slotButtons}
-  </div>
+  </div>`}
 `;
 }
 
@@ -1093,13 +1124,13 @@ function viewInfo(){
       <input id="fEmail" type="email" autocomplete="email" value="${esc(S.email)}" placeholder="example@mail.com">
       <div class="err">メールアドレスの形式を確認してください</div>
     </div>
-    <div class="field">
+    ${isHand() ? "" : `<div class="field">
       <label for="fPref">お渡し先都道府県<span class="opt">任意</span></label>
       <select id="fPref" class="${S.pref?"":"empty"}">
         <option value="">こちらを入力すると配送料金を自動計算します。</option>
         ${PREFS.map(p => `<option ${S.pref===p?"selected":""}>${p}</option>`).join("")}
       </select>
-    </div>
+    </div>`}
     <label class="check">
       <input type="checkbox" id="fAgree" ${S.agree?"checked":""}>
       <span>ご予約内容を確認しました${S.tried&&!S.agree?'<br><span style="color:var(--berry);font-size:13px">チェックを入れてください</span>':""}</span>
@@ -1126,6 +1157,7 @@ function itemLines(o){
     `<li><span>${esc(label(it))} × ${o.qty[it.id]}${esc(unitOf(it))}</span><span>${isPriced(priceAt(it, o.date)) ? yen(priceAt(it, o.date)*o.qty[it.id]) : "価格未定"}</span></li>`).join("");
 }
 function shipBlock(o){
+  if (isHand()) return "";   // 直接受渡は送料の行を出さない
   const sh = shipping(o);
   if (!S.pref) return `<div class="subrow muted"><span>送料</span><span>都道府県の入力で自動計算</span></div>`;
   if (!sh) return `<div class="subrow muted"><span>送料（${esc(S.pref)}）</span><span>別途ご連絡</span></div>`;
@@ -1137,7 +1169,7 @@ function orderBlocks(){
   const os = orders();
   if (!os.some(o => items(o).length)) return `<ul class="lines"><li class="empty">まだ商品が選ばれていません</li></ul>`;
   if (isRegular()) return regularBlock(os);
-  return os.map(o => `${multi() ? `<div class="oblock"><div class="ohead"><b>${jpDate(o.date)}</b><span>配達時間帯：${esc(o.slot || "未選択")}</span></div>` : ""}
+  return os.map(o => `${multi() ? `<div class="oblock"><div class="ohead"><b>${jpDate(o.date)}</b><span>${isHand() ? "直接受渡" : `配達時間帯：${esc(o.slot || "未選択")}`}</span></div>` : ""}
     <ul class="lines">${items(o).length ? itemLines(o) : `<li class="empty">${flexible() ? "お届けなし（収穫前）" : "この日の商品が選ばれていません"}</li>`}</ul>
     ${items(o).length ? `<div class="subrow"><span>商品小計</span><span>${undecidedItems(o).length ? "価格未定" : yen(subtotal(o))}</span></div>${shipBlock(o)}
       ${multi() && shipping(o) ? `<div class="subrow"><b>この日の小計（送料込）</b><b>${undecidedItems(o).length ? "価格未定" : yen(subtotal(o) + shipping(o).total)}</b></div>` : ""}` : ""}${multi() ? "</div>" : ""}`).join("");
@@ -1153,11 +1185,11 @@ function regularBlock(os){
       return `<span class="r"><span>${esc(label(it))} × ${o.qty[it.id]}${esc(unitOf(it))}</span><span>${isPriced(v) ? yen(v * o.qty[it.id]) : "価格未定"}</span></span>`; });
     const sh = shipping(o);
     if (sh) rows.push(`<span class="r"><span>送料</span><span>${yen(sh.total)}</span></span>`);
-    else rows.push(`<span class="r muted"><span>送料</span><span>${S.pref ? "別途ご連絡" : "都道府県の入力で自動計算"}</span></span>`);
+    else if (!isHand()) rows.push(`<span class="r muted"><span>送料</span><span>${S.pref ? "別途ご連絡" : "都道府県の入力で自動計算"}</span></span>`);
     return rows.join("");
   };
   return `${anyUndecided() ? `<p class="hint" style="margin:4px 0 0">価格未定の箇所は、金額が決まりしだいご連絡します。</p>` : ""}
-    ${!S.pref ? `<div class="subrow muted"><span>送料</span><span>都道府県の入力で自動計算</span></div>` : ""}
+    ${!S.pref && !isHand() ? `<div class="subrow muted"><span>送料</span><span>都道府県の入力で自動計算</span></div>` : ""}
     <details class="dates" ${datesOpen ? "open" : ""}><summary>お届け予定日と金額（全${os.length}回）</summary>
       <p class="hint" style="margin:2px 0 4px;font-size:12px">金額にカーソルを合わせる（スマホはタップする）と、内訳が出ます。</p>
       <ul class="lines">${os.map((o,i) => `<li><span>${jpDate(o.date)}</span>${items(o).length
@@ -1170,15 +1202,15 @@ const totalLabel = () => { const t = [isRegular() && S.dates.length ? `全${S.da
   return "合計" + (t.length ? `（${t.join("・")}）` : ""); };
 const grand = () => orders().reduce((a,o) => a + subtotal(o) + (shipping(o)?.total || 0), 0);
 const mixedTemp = () => orders().some(o => items(o).some(it => it.frozen) && items(o).some(it => !it.frozen));
-const tempNote = () => mixedTemp()
+const tempNote = () => mixedTemp() && !isHand()
   ? `<p class="notice" style="margin:10px 0 0;font-size:13px">生果（クール便）と冷凍いちご（冷凍便）は発送温度帯が異なるため、別々に発送いたします。</p>` : "";
 const whenChips = () => isRegular()
-  ? `<span class="chip ok">定期注文</span><span class="chip ${S.rep.type?"ok":""}">${esc(repLabel() || "間隔 未選択")}</span>${S.dates.length ? `<span class="chip ok">全${S.dates.length}回</span>` : ""}<span class="chip ${S.slot?"ok":""}">配達時間帯：${esc(S.slot || "未選択")}</span>`
+  ? `<span class="chip ok">定期注文</span><span class="chip ${S.rep.type?"ok":""}">${esc(repLabel() || "間隔 未選択")}</span>${S.dates.length ? `<span class="chip ok">全${S.dates.length}回</span>` : ""}${slotChip(S.slot)}`
   : !S.dates.length
-  ? `<span class="chip">受取日 未選択</span><span class="chip">配達時間帯：未選択</span>`
+  ? `<span class="chip">受取日 未選択</span>${S.delivery ? slotChip(null) : `<span class="chip">受け渡し方法 未選択</span>`}`
   : multi()
     ? `<span class="chip ok">${S.dates.length}日分</span><span class="chip ${S.mode?"ok":""}">${S.mode === "same" ? "すべての日で同じ内容" : S.mode === "separate" ? "日付ごとに別の内容" : "注文内容 未選択"}</span>`
-    : `<span class="chip ok">${jpDate(toDate(S.dates[0]))}</span><span class="chip ${S.slot?"ok":""}">配達時間帯：${esc(S.slot || "未選択")}</span>`;
+    : `<span class="chip ok">${jpDate(toDate(S.dates[0]))}</span>${slotChip(S.slot)}`;
 
 function renderSummary(){
   const n = count();
@@ -1216,9 +1248,9 @@ function valid(){
 }
 function canNext(){
   if (S.step === 1 && !S.kind) return false;
-  if (S.step === 1 && isRegular()) return S.dates.length > 0 && !!S.slot;
-  if (S.step === 1) return S.dates.length > 0 && (!multi() || !!S.mode)
-    && (separate() ? S.dates.every(k => S.slots[k]) : !!S.slot);
+  if (S.step === 1 && isRegular()) return S.dates.length > 0 && !!S.delivery && (isHand() || !!S.slot);
+  if (S.step === 1) return S.dates.length > 0 && (!multi() || !!S.mode) && !!S.delivery
+    && (isHand() || (separate() ? S.dates.every(k => S.slots[k]) : !!S.slot));
   if (S.step === 2) return S.dates.length > 0 && (flexible() ? activeOrders().length > 0 : orders().every(o => items(o).length > 0));
   if (S.step === 3) return true;
   return false;
@@ -1234,6 +1266,7 @@ function next(){
     }
     return openConfirm();
   }
+  if (S.step === 1) deliveryNote = "";
   S.step++; render(); window.scrollTo({top:0,behavior:"smooth"});
 }
 
@@ -1246,7 +1279,7 @@ function openConfirm(){
     ${orderBlocks()}
     ${isRegular() || multi() ? "" : `<div class="total"><span>${totalLabel()}</span><b>${yen(grand())}</b></div>`}
     ${tempNote()}
-    ${!S.pref ? `<p class="hint" style="margin-top:6px">発送をご希望の場合、送料は別途かかります。</p>` : ""}
+    ${!S.pref && !isHand() ? `<p class="hint" style="margin-top:6px">発送をご希望の場合、送料は別途かかります。</p>` : ""}
     <p class="hint" id="sendErr" style="color:var(--berry);margin-top:8px" hidden></p>
     <dl class="dl">
       <dt>お名前</dt><dd>${esc(S.name)}</dd>
@@ -1316,7 +1349,7 @@ function sheetPayload(o){
     memo: memo.join("／"),
     text: orderText(),
     date: `${d.getFullYear()}/${String(d.getMonth()+1).padStart(2,"0")}/${String(d.getDate()).padStart(2,"0")}`,
-    slot: o.slot
+    slot: isHand() ? "直接受渡" : o.slot
   };
 }
 // お届け日ごとに1行ずつ、売上帳に書き込む
@@ -1395,14 +1428,14 @@ $("#modal").addEventListener("click", e => { if (e.target.id === "modal") closeC
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeConfirm(); });
 
 function orderText(){
-  const shipLine = o => { const sh = shipping(o);
+  const shipLine = o => { if (isHand()) return ""; const sh = shipping(o);
     return S.pref ? (sh ? `送料：${yen(sh.total)}（${S.pref}／${sh.parts.map(p=>p.name+" "+p.boxes).join("、")}）` : `送料：別途ご連絡（${S.pref}）`) : ""; };
   if (isRegular()){
     const os = orders(), o0 = os[0];
     return [
       "【法人・事業者様 仮予約（定期注文）】",
       `定期：${repLabel()}（${jpDate(os[0].date)}〜${jpDate(os[os.length-1].date)}、全${os.length}回）`,
-      `時間帯：${S.slot}`,
+      isHand() ? "受け渡し：直接受渡" : `受け渡し：発送（配達時間帯：${S.slot}）`,
       "■ 毎回の内容",
       ...ALL.filter(it => S.qty.all[it.id] > 0).map(it => { const f = os.find(o => o.qty[it.id] > 0);
         return `・${label(it)} × ${S.qty.all[it.id]}${unitOf(it)}${f && f !== os[0] ? `（収穫前のため${jpDate(f.date)}から）` : ""}`; }),
@@ -1426,9 +1459,10 @@ function orderText(){
     "【法人・事業者様 仮予約】",
     multi() ? `お届け：${S.dates.length}日分（${separate() ? "日付ごとに別の内容" : "すべての日で同じ内容"}）` : "",
     ...orders().flatMap(o => !items(o).length
-      ? [`■ ${jpDate(o.date)} ${o.slot}`, "お届けなし（収穫前）"]
+      ? [`■ ${jpDate(o.date)} ${slotLabel(o.slot)}`, "お届けなし（収穫前）"]
       : [
-      multi() ? `■ ${jpDate(o.date)} ${o.slot}` : `受取（到着）日時：${jpDate(o.date)} ${o.slot}`,
+      multi() ? `■ ${jpDate(o.date)} ${slotLabel(o.slot)}`
+        : isHand() ? `受取日：${jpDate(o.date)}（直接受渡）` : `受取（到着）日時：${jpDate(o.date)} ${o.slot}`,
       ...items(o).map(it => { const v = priceAt(it, o.date);
         return `・${label(it)} × ${o.qty[it.id]}${unitOf(it)}（${isPriced(v) ? yen(v*o.qty[it.id]) : "価格未定"}）`; }),
       `商品小計：${undecidedItems(o).length ? "価格未定" : yen(subtotal(o))}`,
@@ -1450,7 +1484,7 @@ function toast(msg){ const t=$("#toast"); t.textContent=msg; t.classList.add("sh
 
 /* ---------- 操作 ---------- */
 function bind(){
-  const stepOf = id => ALL.find(it => it.id === id).step;
+  const stepOf = id => stepFor(ALL.find(it => it.id === id));
   document.querySelectorAll("[data-inc]").forEach(b => b.onclick = () => {
     const id = b.dataset.inc;
     const q = editQty(); q[id] = Math.min(CONFIG.maxPerItem, q[id] + stepOf(id)); render();
@@ -1486,6 +1520,13 @@ function bind(){
     document.querySelector(`input[name="mode"][value="${r.value}"]`)?.focus();
   });
   document.querySelectorAll("[data-slot]").forEach(b => b.onclick = () => { S.slot=b.dataset.slot; render(); });
+  document.querySelectorAll('input[name="delivery"]').forEach(r => r.onchange = () => {
+    S.delivery = r.value;
+    const up = isShipDel() ? roundToSteps() : [];
+    deliveryNote = up.length ? `発送はG・2Lが2パック単位、L・M・Sが4パック単位のため、${up.join("・")}の数量を切り上げました。` : "";
+    const pos = window.scrollY; render(); window.scrollTo({top:pos});
+    document.querySelector(`input[name="delivery"][value="${r.value}"]`)?.focus();
+  });
   // 注文の種類（単発／定期）
   const keepPos = fn => { const pos = window.scrollY; fn(); render(); window.scrollTo({top:pos}); };
   document.querySelectorAll('input[name="kind"]').forEach(r => r.onchange = () => keepPos(() => {
@@ -1563,7 +1604,7 @@ function bind(){
     catch { const r=document.createRange(); r.selectNodeContents($("#txt")); const s=getSelection(); s.removeAllRanges(); s.addRange(r); toast("文字を長押ししてコピーしてください"); }
   };
   const rs=$("#restart"); if(rs) rs.onclick = () => {
-    Object.assign(S,{step:1,kind:"",rep:emptyRep(),dates:[],mode:"",slot:null,slots:{},qty:{all:emptyQty()},tab:null,note:"",first:"",name:"",phone:"",line:"",email:"",pref:"",agree:false,tried:false,zip:"",addr1:"",addr2:""});
+    Object.assign(S,{step:1,kind:"",rep:emptyRep(),dates:[],mode:"",delivery:"",slot:null,slots:{},qty:{all:emptyQty()},tab:null,note:"",first:"",name:"",phone:"",line:"",email:"",pref:"",agree:false,tried:false,zip:"",addr1:"",addr2:""});
     render(); window.scrollTo({top:0});
   };
 }
