@@ -377,7 +377,8 @@ const CONFIG = {
     { id:"amaou", name:"あまおう（生果）", imgs:["a1","a2"],
       note:"全規格 1パック約275g／クール便で発送します",
       items:[
-        { id:"a-g",   grade:"G",    spec:"1果重23g以上", price:1480, step:2, size:"big" },
+        { id:"a-g",   grade:"G",    spec:"1果重23g以上", price:1480, step:2, size:"big",
+          packChange:{ from:"2027-01-04", before:"約275g", after:"約250g" } },   // この日以降のお届け分は1パックの容量が変わる
         { id:"a-2l",  grade:"2L",   spec:"1果重22〜17g・13〜16粒/パック", price:1480, step:2, size:"big" },
         { id:"a-l",   grade:"L",    spec:"1果重17〜12g・18〜20粒/パック", price:1480, step:4, size:"small" },
         { id:"a-m",   grade:"M",    spec:"1果重12〜10g・23〜26粒/パック", price:1480, step:4, size:"small" },
@@ -386,7 +387,8 @@ const CONFIG = {
     { id:"white", name:"白いちご（生果）", imgs:["w1","w2"],
       note:"全規格 1パック約275g／クール便で発送します",
       items:[
-        { id:"w-g",   grade:"G",    spec:"1果重23g以上", price:2000, step:2, size:"big" },
+        { id:"w-g",   grade:"G",    spec:"1果重23g以上", price:2000, step:2, size:"big",
+          packChange:{ from:"2027-01-04", before:"約275g", after:"約250g" } },
         { id:"w-2l",  grade:"2L",   spec:"1果重22〜17g・13〜16粒/パック", price:2000, step:2, size:"big" },
         { id:"w-l",   grade:"L",    spec:"1果重17〜12g・18〜20粒/パック", price:2000, step:4, size:"small" },
         { id:"w-m",   grade:"M",    spec:"1果重12〜10g・23〜26粒/パック", price:2000, step:4, size:"small" },
@@ -910,6 +912,21 @@ function viewRegular(){
   </div>`}`;
 }
 
+// 1パックの容量がお届け日で変わる規格（例：あまおうGは1月4日以降のお届け分から約250g）
+const mdJ = d => `${d.getMonth()+1}月${d.getDate()}日`;
+function packNote(it, ds){
+  const c = it.packChange; if (!c || !ds.length) return "";
+  const from = toDate(c.from), after = ds.filter(d => d >= from).length;
+  if (!after) return "";
+  if (after === ds.length) return `1パック${c.after}`;
+  return `1パック${c.before}（${mdJ(from)}以降のお届け分は${c.after}）`;
+}
+function groupNote(g, ds){
+  const ch = g.items.filter(it => packNote(it, ds));
+  if (!ch.length) return g.note;
+  const names = ch.map(it => it.grade).join("・");
+  return g.note.replace("全規格 1パック約275g", g.items.length > ch.length ? `${names}以外は1パック約275g` : `1パックの容量は規格欄をご覧ください`);
+}
 function viewProducts(){
   const sep = separate(), q0 = editQty(), ds = editDates();
   const md = d => `${d.getMonth()+1}/${d.getDate()}`;
@@ -930,7 +947,7 @@ function viewProducts(){
         `<img src="${IMAGES[k]}" alt="${esc(g.name)}の写真${i+1}" loading="lazy">`).join("")}</div>` : ""}
       <div class="ghead">
         ${g.imgs.length ? "" : `<div class="gpic">${berry()}</div>`}
-        <div><h3>${esc(g.name)}</h3><p>${esc(g.note)}</p></div>
+        <div><h3>${esc(g.name)}</h3><p>${esc(groupNote(g, ds))}</p></div>
       </div>
       ${g.items.map(it => {
         const q = q0[it.id], u = unitOf(it);
@@ -959,7 +976,7 @@ function viewProducts(){
         return `<div class="grow ${q?"on":""}">
           <div>
             <div class="grade">${esc(it.grade)}</div>
-            <div class="spec">${esc(it.spec)}</div>
+            <div class="spec">${esc(it.spec)}${packNote(it, ds) ? `<br><b style="color:var(--ink)">${esc(packNote(it, ds))}</b>` : ""}</div>
             ${note
               ? `<p class="undecided">${esc(note)}</p>`
               : flexible()
